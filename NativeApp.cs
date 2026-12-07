@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -24,8 +25,8 @@ namespace SmartClassAssigner
         public string Surname { get; set; }
         public string FirstName { get; set; }
         public string Gender { get; set; }
-        public int KoreanScore { get; set; }
-        public int MathScore { get; set; }
+        public double KoreanScore { get; set; }
+        public double MathScore { get; set; }
         public int Rank { get; set; }
         public double Score { get; set; }
         public string Remarks { get; set; }
@@ -35,6 +36,7 @@ namespace SmartClassAssigner
         public bool IsSpecial { get; set; }
         public List<string> SeparateFromNames { get; set; }
         public List<string> TwinNames { get; set; }
+        public List<string> SameClassNames { get; set; }
 
         public StudentRecord()
         {
@@ -44,6 +46,7 @@ namespace SmartClassAssigner
             MathScore = 0;
             SeparateFromNames = new List<string>();
             TwinNames = new List<string>();
+            SameClassNames = new List<string>();
         }
     }
 
@@ -84,30 +87,61 @@ namespace SmartClassAssigner
             firstName = clean;
         }
 
-        public static List<string> ParseSeparationRequests(string remarks)
+        private static List<string> ExtractTargetNames(string remarks, string[] keywords, bool allowSpaceAfterKeyword)
         {
             List<string> result = new List<string>();
             if (string.IsNullOrEmpty(remarks)) return result;
 
-            string[] patterns = new string[]
+            string kwAlt = string.Join("|", keywords);
+            // 1. 괄호 안 한 명 또는 여러 명 이름 추출: 예) 요청(김민준), 분리요청(박지호, 정휘우, 문가람), 같은반요청(이서영)
+            string parenPat = @"(?:" + kwAlt + @")\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]";
+            foreach (Match m in Regex.Matches(remarks, parenPat))
             {
-                @"분리요청\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?",
-                @"분리\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?"
-            };
-
-            foreach (var pat in patterns)
-            {
-                var matches = Regex.Matches(remarks, pat);
-                foreach (Match m in matches)
+                string inner = m.Groups[1].Value;
+                string[] segments = Regex.Split(inner, @"[,/·&\+;]+");
+                foreach (string rawSeg in segments)
                 {
-                    string name = m.Groups[1].Value.Trim();
-                    if (!string.IsNullOrEmpty(name) && !result.Contains(name))
+                    string seg = rawSeg.Trim();
+                    if (string.IsNullOrEmpty(seg)) continue;
+
+                    // 공백으로 여러 한글 이름이 구분된 경우 (예: "박지호 정휘우") 분리, 영문 이름(예: MOON SHINNOSUKE)은 유지
+                    if (seg.Contains(" ") && Regex.IsMatch(seg, @"^[가-힣\s]+$"))
                     {
-                        result.Add(name);
+                        foreach (string sub in seg.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string tok = sub.Trim();
+                            if (tok.Length >= 2 && tok.Length <= 15 && !result.Contains(tok)) result.Add(tok);
+                        }
+                    }
+                    else if (Regex.IsMatch(seg, @"^[가-힣a-zA-Z\s]{2,30}$") && !result.Contains(seg))
+                    {
+                        result.Add(seg);
                     }
                 }
             }
+
+            // 2. 괄호 없이 구분자(: / - / 공백)로 적힌 이름 보조 추출
+            string sepPat = allowSpaceAfterKeyword ? @"(?:[\:\-]\s*|\s+)" : @"\s*[\:\-]\s*";
+            string plainPat = @"(?:" + kwAlt + @")\s*" + sepPat + @"([가-힣a-zA-Z]{2,10})";
+            foreach (Match m in Regex.Matches(remarks, plainPat))
+            {
+                string name = m.Groups[1].Value.Trim();
+                if (!string.IsNullOrEmpty(name) && name != "요청" && name != "배정" && name != "대상" && !result.Contains(name))
+                {
+                    result.Add(name);
+                }
+            }
             return result;
+        }
+
+        private static readonly string[] SeparationKeywords = new string[]
+        {
+            "분리요청", "분리 요청", "분리배정", "분리 배정", "분리"
+        };
+
+        public static List<string> ParseSeparationRequests(string remarks)
+        {
+            return ExtractTargetNames(remarks, SeparationKeywords, true);
         }
 
         private static readonly string[] TwinKeywords = new string[]
@@ -128,44 +162,37 @@ namespace SmartClassAssigner
 
         public static List<string> ParseTwinRequests(string remarks)
         {
-            List<string> result = new List<string>();
-            if (string.IsNullOrEmpty(remarks)) return result;
+            return ExtractTargetNames(remarks, TwinKeywords, true);
+        }
 
-            string kwAlt = string.Join("|", TwinKeywords);
-            // 1. 괄호 안에 적힌 한 명 또는 여러 명의 이름 파싱: 예) 쌍둥이(김철수), 세쌍둥이(김철수, 김민수)
-            string parenPat = @"(?:" + kwAlt + @")\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]";
-            foreach (Match m in Regex.Matches(remarks, parenPat))
-            {
-                string inner = m.Groups[1].Value;
-                string[] tokens = Regex.Split(inner, @"[,/·&\+\s]+");
-                foreach (string rawTok in tokens)
-                {
-                    string tok = rawTok.Trim();
-                    if (Regex.IsMatch(tok, @"^[가-힣a-zA-Z]{2,10}$") && !result.Contains(tok))
-                    {
-                        result.Add(tok);
-                    }
-                }
-            }
+        private static readonly string[] SameClassKeywords = new string[]
+        {
+            "같은반요청", "같은반 요청", "같은 반 요청", "같은반배정", "같은반 배정", "같은 반 배정",
+            "동반요청", "동반 요청", "동반배정", "동반 배정",
+            "함께배정", "함께 배정", "같이배정", "같이 배정",
+            "합반요청", "합반 요청", "합반", "같은반", "같은 반", "동반"
+        };
 
-            // 2. 괄호 없이 구분자(: / - / 공백)로 적힌 이름 파싱 (보조)
-            string plainPat = @"(?:" + kwAlt + @")\s*(?:[\:\-]\s*|\s+)([가-힣a-zA-Z]{2,10})";
-            foreach (Match m in Regex.Matches(remarks, plainPat))
+        public static bool IsSameClassRemark(string remarks)
+        {
+            if (string.IsNullOrEmpty(remarks)) return false;
+            foreach (var kw in SameClassKeywords)
             {
-                string name = m.Groups[1].Value.Trim();
-                if (!string.IsNullOrEmpty(name) && !result.Contains(name))
-                {
-                    result.Add(name);
-                }
+                if (remarks.Contains(kw)) return true;
             }
-            return result;
+            return false;
+        }
+
+        public static List<string> ParseSameClassRequests(string remarks)
+        {
+            return ExtractTargetNames(remarks, SameClassKeywords, false);
         }
 
         private static readonly string[] SpecialKeywords = new string[]
         {
             "특수", "도움반", "도움실", "도움학급", "도움아동", "도움학생",
             "통합반", "통합학급", "통합아동", "통합학생", "통합교육", "통합지원", "통합대상",
-            "특수학", "특교", "특아", "장애", "자폐", "발달지연", "경계선지능"
+            "특수학", "특교", "특아", "장애", "자폐", "발달지연", "경계선지능", "경계성지능"
         };
 
         public static bool IsSpecialStudent(string remarks)
@@ -180,340 +207,466 @@ namespace SmartClassAssigner
     }
 
     // =========================================================
-    // 3. 순수 C# 엑셀 (.xlsx) 리더 & 라이터 (의존성 제로)
+    // 3. 순수 C# 엑셀 (.xlsx / .xls / .csv / HTML) 리더 & 라이터 (의존성 제로)
     // =========================================================
     public static class ExcelManager
     {
         public static Dictionary<string, List<StudentRecord>> ReadXlsx(string filePath)
         {
             var result = new Dictionary<string, List<StudentRecord>>();
+            if (!File.Exists(filePath)) return result;
 
-            if (filePath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            byte[] rawBytes = File.ReadAllBytes(filePath);
+            if (rawBytes.Length == 0) return result;
+
+            // 1. ZIP 시그니처(PK..) -> .xlsx / .xlsm
+            if (rawBytes.Length >= 4 && rawBytes[0] == 0x50 && rawBytes[1] == 0x4B)
             {
-                return ReadCsv(filePath);
+                try
+                {
+                    result = ReadZipXlsx(rawBytes);
+                    if (result.Count > 0) return result;
+                }
+                catch { }
             }
+
+            // 2. OLE2 복합 문서 시그니처(D0 CF 11 E0) -> 구형 바이너리 .xls (BIFF8)
+            if (rawBytes.Length >= 8 && rawBytes[0] == 0xD0 && rawBytes[1] == 0xCF && rawBytes[2] == 0x11 && rawBytes[3] == 0xE0)
+            {
+                try
+                {
+                    result = ReadBiff8Xls(rawBytes);
+                    if (result.Count > 0) return result;
+                }
+                catch { }
+            }
+
+            // 3. 텍스트 기반 포맷 판별 (HTML 테이블 .xls / SpreadsheetML 2003 XML / CSV·TSV)
+            string text = DecodeTextSmart(rawBytes);
+            string trimmed = text.TrimStart();
+
+            if (trimmed.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trimmed.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trimmed.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                try
+                {
+                    result = ReadHtmlTable(text);
+                    if (result.Count > 0) return result;
+                }
+                catch { }
+            }
+
+            if (trimmed.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.IndexOf("<Workbook", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                try
+                {
+                    result = ReadSpreadsheetXml(text);
+                    if (result.Count > 0) return result;
+                }
+                catch { }
+            }
+
+            return ReadCsvText(text);
+        }
+
+        private static string DecodeTextSmart(byte[] bytes)
+        {
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+                return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
 
             try
             {
-                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                var strictUtf8 = new UTF8Encoding(false, true);
+                return strictUtf8.GetString(bytes);
+            }
+            catch
+            {
+                try { return Encoding.GetEncoding(949).GetString(bytes); }
+                catch { return Encoding.Default.GetString(bytes); }
+            }
+        }
+
+        private static XmlDocument LoadXmlDoc(Stream stream)
+        {
+            XmlDocument doc = new XmlDocument();
+            XmlReaderSettings settings = new XmlReaderSettings { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore };
+            using (XmlReader xr = XmlReader.Create(stream, settings))
+            {
+                doc.Load(xr);
+            }
+            return doc;
+        }
+
+        private static Dictionary<string, List<StudentRecord>> ReadZipXlsx(byte[] rawBytes)
+        {
+            var result = new Dictionary<string, List<StudentRecord>>();
+            using (MemoryStream ms = new MemoryStream(rawBytes))
+            using (ZipArchive zip = new ZipArchive(ms, ZipArchiveMode.Read))
+            {
+                // 1. Shared Strings 로드 (네임스페이스 무관 + <rPh> 루비 문자 제외)
+                List<string> sharedStrings = new List<string>();
+                ZipArchiveEntry sstEntry = FindEntryIgnoreCase(zip, "xl/sharedStrings.xml");
+                if (sstEntry != null)
                 {
-                    // 1. Shared Strings 로드
-                    List<string> sharedStrings = new List<string>();
-                    ZipArchiveEntry sstEntry = zip.GetEntry("xl/sharedStrings.xml");
-                    if (sstEntry == null)
+                    using (Stream stream = sstEntry.Open())
                     {
-                        foreach (var e in zip.Entries)
+                        XmlDocument doc = LoadXmlDoc(stream);
+                        foreach (XmlNode si in GetElementsByLocalName(doc, "si"))
                         {
-                            if (string.Equals(e.FullName, "xl/sharedStrings.xml", StringComparison.OrdinalIgnoreCase))
-                            {
-                                sstEntry = e;
-                                break;
-                            }
+                            sharedStrings.Add(CollectTextSkipRuby(si));
                         }
                     }
-                    if (sstEntry != null)
+                }
+
+                // 2. Workbook.xml 및 Relationships 로드
+                ZipArchiveEntry wbEntry = FindEntryIgnoreCase(zip, "xl/workbook.xml");
+                ZipArchiveEntry relsEntry = FindEntryIgnoreCase(zip, "xl/_rels/workbook.xml.rels");
+                Dictionary<string, string> relMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                if (relsEntry != null)
+                {
+                    using (Stream stream = relsEntry.Open())
                     {
-                        using (Stream stream = sstEntry.Open())
+                        XmlDocument doc = LoadXmlDoc(stream);
+                        foreach (XmlNode rel in GetElementsByLocalName(doc, "Relationship"))
                         {
-                            XmlDocument doc = new XmlDocument();
-                            doc.Load(stream);
-                            XmlNodeList siNodes = doc.GetElementsByTagName("si");
-                            foreach (XmlNode si in siNodes)
+                            string id = GetAttr(rel, "Id");
+                            string target = GetAttr(rel, "Target");
+                            if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(target))
                             {
-                                StringBuilder sb = new StringBuilder();
-                                XmlNodeList tNodes = si.SelectNodes(".//t");
-                                if (tNodes != null && tNodes.Count > 0)
-                                {
-                                    foreach (XmlNode tn in tNodes) sb.Append(tn.InnerText);
-                                }
-                                else
-                                {
-                                    sb.Append(si.InnerText);
-                                }
-                                sharedStrings.Add(sb.ToString());
-                            }
-                        }
-                    }
-
-                    // 2. Workbook.xml 및 Relationships 로드
-                    ZipArchiveEntry wbEntry = zip.GetEntry("xl/workbook.xml");
-                    ZipArchiveEntry relsEntry = zip.GetEntry("xl/_rels/workbook.xml.rels");
-                    Dictionary<string, string> relMap = new Dictionary<string, string>();
-
-                    if (relsEntry != null)
-                    {
-                        using (Stream stream = relsEntry.Open())
-                        {
-                            XmlDocument doc = new XmlDocument();
-                            doc.Load(stream);
-                            XmlNodeList relNodes = doc.GetElementsByTagName("Relationship");
-                            foreach (XmlNode rel in relNodes)
-                            {
-                                string id = GetAttr(rel, "Id");
-                                string target = GetAttr(rel, "Target");
-                                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(target))
-                                {
-                                    target = target.TrimStart('/', '\\');
-                                    if (!target.StartsWith("xl/", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        target = "xl/" + target;
-                                    }
-                                    relMap[id] = target;
-                                }
-                            }
-                        }
-                    }
-
-                    if (wbEntry != null)
-                    {
-                        XmlDocument wbDoc = new XmlDocument();
-                        using (Stream stream = wbEntry.Open())
-                        {
-                            wbDoc.Load(stream);
-                        }
-
-                        XmlNodeList sheetNodes = wbDoc.GetElementsByTagName("sheet");
-                        foreach (XmlNode sNode in sheetNodes)
-                        {
-                            string sheetName = GetAttr(sNode, "name") ?? "1반";
-                            string rId = GetAttr(sNode, "r:id");
-                            if (string.IsNullOrEmpty(rId)) rId = GetAttr(sNode, "id");
-
-                            string sheetPath = null;
-                            if (!string.IsNullOrEmpty(rId) && relMap.ContainsKey(rId))
-                            {
-                                sheetPath = relMap[rId];
-                            }
-                            else
-                            {
-                                foreach (var kv in relMap)
-                                {
-                                    if (string.Equals(kv.Key, rId, StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        sheetPath = kv.Value;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            ZipArchiveEntry sheetEntry = null;
-                            if (!string.IsNullOrEmpty(sheetPath))
-                            {
-                                sheetEntry = zip.GetEntry(sheetPath);
-                                if (sheetEntry == null) sheetEntry = zip.GetEntry(sheetPath.Replace('/', '\\'));
-                                if (sheetEntry == null)
-                                {
-                                    foreach (var e in zip.Entries)
-                                    {
-                                        if (string.Equals(e.FullName.TrimStart('/', '\\'), sheetPath.TrimStart('/', '\\'), StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            sheetEntry = e;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (sheetEntry != null)
-                            {
-                                var students = ParseWorksheet(sheetEntry, sheetName, sharedStrings);
-                                if (students.Count > 0)
-                                {
-                                    result[sheetName] = students;
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Fallback: 만약 시트를 못 찾았다면 zip 안의 모든 worksheet xml 직접 파싱
-                    if (result.Count == 0)
-                    {
-                        int fallbackIdx = 1;
-                        foreach (var entry in zip.Entries)
-                        {
-                            string fn = entry.FullName.Replace('\\', '/');
-                            if (fn.StartsWith("xl/worksheets/", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                            {
-                                string sheetName = fallbackIdx + "반";
-                                var students = ParseWorksheet(entry, sheetName, sharedStrings);
-                                if (students.Count > 0)
-                                {
-                                    result[sheetName] = students;
-                                    fallbackIdx++;
-                                }
+                                relMap[id] = NormalizeZipTarget(target);
                             }
                         }
                     }
                 }
-            }
-            catch (InvalidDataException)
-            {
-                return ReadCsv(filePath);
-            }
 
+                if (wbEntry != null)
+                {
+                    XmlDocument wbDoc;
+                    using (Stream stream = wbEntry.Open())
+                    {
+                        wbDoc = LoadXmlDoc(stream);
+                    }
+
+                    foreach (XmlNode sNode in GetElementsByLocalName(wbDoc, "sheet"))
+                    {
+                        string sheetName = GetAttr(sNode, "name") ?? "1반";
+                        string rId = GetAttr(sNode, "r:id");
+                        if (string.IsNullOrEmpty(rId)) rId = GetAttr(sNode, "id");
+
+                        string sheetPath = null;
+                        if (!string.IsNullOrEmpty(rId) && relMap.ContainsKey(rId))
+                        {
+                            sheetPath = relMap[rId];
+                        }
+
+                        ZipArchiveEntry sheetEntry = !string.IsNullOrEmpty(sheetPath) ? FindEntryIgnoreCase(zip, sheetPath) : null;
+                        if (sheetEntry != null)
+                        {
+                            var rows = ExtractWorksheetRows(sheetEntry, sharedStrings);
+                            var students = ParseRowGrid(rows, sheetName);
+                            if (students.Count > 0)
+                            {
+                                string uniqueKey = sheetName;
+                                int suffix = 2;
+                                while (result.ContainsKey(uniqueKey)) uniqueKey = sheetName + "_" + (suffix++);
+                                result[uniqueKey] = students;
+                            }
+                        }
+                    }
+                }
+
+                // 3. Fallback: 시트 매핑이 비었을 경우 zip 안의 모든 worksheet xml 직접 파싱
+                if (result.Count == 0)
+                {
+                    List<ZipArchiveEntry> sheetEntries = new List<ZipArchiveEntry>();
+                    foreach (var entry in zip.Entries)
+                    {
+                        string fn = entry.FullName.Replace('\\', '/');
+                        if (fn.IndexOf("worksheets/", StringComparison.OrdinalIgnoreCase) >= 0 && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sheetEntries.Add(entry);
+                        }
+                    }
+                    sheetEntries.Sort((a, b) => string.Compare(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase));
+                    int fallbackIdx = 1;
+                    foreach (var entry in sheetEntries)
+                    {
+                        string sheetName = fallbackIdx + "반";
+                        var rows = ExtractWorksheetRows(entry, sharedStrings);
+                        var students = ParseRowGrid(rows, sheetName);
+                        if (students.Count > 0)
+                        {
+                            result[sheetName] = students;
+                            fallbackIdx++;
+                        }
+                    }
+                }
+            }
             return result;
         }
 
-        private static List<StudentRecord> ParseWorksheet(ZipArchiveEntry sheetEntry, string sheetName, List<string> sharedStrings)
+        private static string NormalizeZipTarget(string target)
         {
-            List<StudentRecord> students = new List<StudentRecord>();
+            string t = Uri.UnescapeDataString(target).Replace('\\', '/').Trim();
+            while (t.StartsWith("./")) t = t.Substring(2);
+            t = t.TrimStart('/');
+            if (t.StartsWith("../")) t = t.Substring(3);
+            if (!t.StartsWith("xl/", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("worksheets/", StringComparison.OrdinalIgnoreCase))
+            {
+                if (t.IndexOf('/') >= 0) t = "xl/" + t;
+            }
+            if (t.StartsWith("worksheets/", StringComparison.OrdinalIgnoreCase))
+            {
+                t = "xl/" + t;
+            }
+            return t;
+        }
+
+        private static ZipArchiveEntry FindEntryIgnoreCase(ZipArchive zip, string path)
+        {
+            string norm = Uri.UnescapeDataString(path).Replace('\\', '/').TrimStart('/');
+            while (norm.StartsWith("./")) norm = norm.Substring(2);
+            ZipArchiveEntry exact = zip.GetEntry(norm);
+            if (exact != null) return exact;
+            foreach (var e in zip.Entries)
+            {
+                string en = e.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.Equals(en, norm, StringComparison.OrdinalIgnoreCase)) return e;
+            }
+            if (!norm.StartsWith("xl/", StringComparison.OrdinalIgnoreCase))
+            {
+                string withXl = "xl/" + norm;
+                foreach (var e in zip.Entries)
+                {
+                    string en = e.FullName.Replace('\\', '/').TrimStart('/');
+                    if (string.Equals(en, withXl, StringComparison.OrdinalIgnoreCase)) return e;
+                }
+            }
+            return null;
+        }
+
+        private static List<XmlNode> GetElementsByLocalName(XmlDocument doc, string localName)
+        {
+            List<XmlNode> list = new List<XmlNode>();
+            foreach (XmlNode n in doc.GetElementsByTagName("*"))
+            {
+                if (string.Equals(n.LocalName, localName, StringComparison.OrdinalIgnoreCase))
+                {
+                    list.Add(n);
+                }
+            }
+            return list;
+        }
+
+        private static XmlNode FindChildByLocalName(XmlNode parent, string localName)
+        {
+            if (parent == null) return null;
+            foreach (XmlNode child in parent.ChildNodes)
+            {
+                if (string.Equals(child.LocalName, localName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return child;
+                }
+            }
+            return null;
+        }
+
+        private static string CollectTextSkipRuby(XmlNode node)
+        {
+            if (node == null) return "";
+            if (string.Equals(node.LocalName, "rPh", StringComparison.OrdinalIgnoreCase)) return "";
+            if (string.Equals(node.LocalName, "t", StringComparison.OrdinalIgnoreCase)) return node.InnerText ?? "";
+            if (!node.HasChildNodes) return "";
+            StringBuilder sb = new StringBuilder();
+            foreach (XmlNode child in node.ChildNodes)
+            {
+                sb.Append(CollectTextSkipRuby(child));
+            }
+            return sb.ToString();
+        }
+
+        private static List<Dictionary<int, string>> ExtractWorksheetRows(ZipArchiveEntry sheetEntry, List<string> sharedStrings)
+        {
+            var rows = new List<Dictionary<int, string>>();
             using (Stream stream = sheetEntry.Open())
             {
-                XmlDocument sheetDoc = new XmlDocument();
-                sheetDoc.Load(stream);
+                XmlDocument sheetDoc = LoadXmlDoc(stream);
 
-                XmlNodeList rowNodes = sheetDoc.GetElementsByTagName("row");
-                if (rowNodes.Count == 0) return students;
-
-                int headerRowIdx = -1;
-                Dictionary<int, string> colHeaders = new Dictionary<int, string>();
-
-                int scanLimit = Math.Min(10, rowNodes.Count);
-                for (int ri = 0; ri < scanLimit; ri++)
+                foreach (XmlNode row in GetElementsByLocalName(sheetDoc, "row"))
                 {
-                    var tempHeaders = new Dictionary<int, string>();
-                    foreach (XmlNode c in rowNodes[ri].ChildNodes)
+                    var rowValues = new Dictionary<int, string>();
+                    int seqCol = 0;
+                    foreach (XmlNode c in row.ChildNodes)
                     {
                         if (!string.Equals(c.LocalName, "c", StringComparison.OrdinalIgnoreCase)) continue;
-                        int colIdx = GetColumnIndex(GetAttr(c, "r"));
-                        string val = GetCellValue(c, sharedStrings).Trim();
-                        if (!string.IsNullOrEmpty(val)) tempHeaders[colIdx] = val;
+                        string cellRef = GetAttr(c, "r");
+                        int colIdx = !string.IsNullOrEmpty(cellRef) ? GetColumnIndex(cellRef) : seqCol;
+                        seqCol = colIdx + 1;
+                        rowValues[colIdx] = GetCellValue(c, sharedStrings);
                     }
+                    rows.Add(rowValues);
+                }
+            }
+            return rows;
+        }
 
-                    bool hasName = false;
+        private static List<StudentRecord> ParseRowGrid(List<Dictionary<int, string>> rows, string sheetName)
+        {
+            List<StudentRecord> students = new List<StudentRecord>();
+            if (rows == null || rows.Count == 0) return students;
+
+            int headerRowIdx = -1;
+            Dictionary<int, string> colHeaders = new Dictionary<int, string>();
+
+            int scanLimit = Math.Min(30, rows.Count);
+            for (int ri = 0; ri < scanLimit; ri++)
+            {
+                var tempHeaders = new Dictionary<int, string>();
+                foreach (var kv in rows[ri])
+                {
+                    string val = (kv.Value ?? "").Trim();
+                    if (!string.IsNullOrEmpty(val)) tempHeaders[kv.Key] = val;
+                }
+
+                bool hasName = false;
+                if (tempHeaders.Count >= 2)
+                {
                     foreach (var val in tempHeaders.Values)
                     {
-                        string clean = val.Replace(" ", "");
-                        if (clean.Contains("이름") || clean.Contains("성명") || clean.Contains("학생명"))
+                        string clean = val.Replace(" ", "").Replace("-", "").Replace("_", "");
+                        if (clean == "이름" || clean == "성명" || clean == "학생명" || clean == "학생이름" ||
+                            clean.Contains("이름") || clean.Contains("성명"))
                         {
                             hasName = true;
                             break;
                         }
                     }
-
-                    if (hasName)
-                    {
-                        headerRowIdx = ri;
-                        colHeaders = tempHeaders;
-                        break;
-                    }
                 }
 
-                if (headerRowIdx == -1)
+                if (hasName)
                 {
-                    headerRowIdx = 0;
-                    foreach (XmlNode c in rowNodes[0].ChildNodes)
-                    {
-                        if (!string.Equals(c.LocalName, "c", StringComparison.OrdinalIgnoreCase)) continue;
-                        int colIdx = GetColumnIndex(GetAttr(c, "r"));
-                        string val = GetCellValue(c, sharedStrings).Trim();
-                        colHeaders[colIdx] = val;
-                    }
+                    headerRowIdx = ri;
+                    colHeaders = tempHeaders;
+                    break;
                 }
+            }
 
-                int colClass = -1, colNum = -1, colName = -1, colGender = -1, colKor = -1, colMath = -1, colRank = -1, colScore = -1, colRemarks = -1;
-                foreach (var kv in colHeaders)
+            if (headerRowIdx == -1)
+            {
+                headerRowIdx = 0;
+                foreach (var kv in rows[0])
                 {
-                    string h = kv.Value.Replace(" ", "");
-                    if ((h.Contains("반") || h.Contains("학급") || h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반")) && !h.Contains("진급") && !h.Contains("배정") && colClass == -1) colClass = kv.Key;
-                    else if ((h.Contains("번호") || h.Contains("순번") || h == "번") && !h.Contains("새번호") && colNum == -1) colNum = kv.Key;
-                    else if ((h.Contains("이름") || h.Contains("성명") || h.Contains("학생")) && colName == -1) colName = kv.Key;
-                    else if ((h.Contains("성별") || h == "성") && colGender == -1) colGender = kv.Key;
-                    else if (h.Contains("국어") && colKor == -1) colKor = kv.Key;
-                    else if (h.Contains("수학") && colMath == -1) colMath = kv.Key;
-                    else if ((h.Contains("석차") || h.Contains("등수") || h.Contains("순위")) && colRank == -1) colRank = kv.Key;
-                    else if ((h.Contains("합계") || h.Contains("점수") || h.Contains("총점") || h.Contains("성적") || h.Contains("평균")) && colScore == -1) colScore = kv.Key;
-                    else if ((h.Contains("비고") || h.Contains("특기") || h.Contains("참고") || h.Contains("메모")) && colRemarks == -1) colRemarks = kv.Key;
+                    colHeaders[kv.Key] = (kv.Value ?? "").Trim();
                 }
+            }
 
-                if (colClass == -1)
+            int colClass = -1, colNum = -1, colName = -1, colGender = -1, colKor = -1, colMath = -1, colRank = -1, colScore = -1, colRemarks = -1;
+            foreach (var kv in colHeaders)
+            {
+                string h = kv.Value.Replace(" ", "").Replace("-", "").Replace("_", "");
+                if ((h == "반" || h == "학급" || h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반") || h.Contains("소속반") || (h.EndsWith("반") && !h.Contains("진급") && !h.Contains("배정") && !h.Contains("일반"))) && colClass == -1) colClass = kv.Key;
+                else if ((h.Contains("번호") || h.Contains("순번") || h == "번" || h.Contains("학번")) && !h.Contains("새번호") && !h.Contains("진급번호") && colNum == -1) colNum = kv.Key;
+                else if ((h.Contains("이름") || h.Contains("성명") || h.Contains("학생명")) && colName == -1) colName = kv.Key;
+                else if ((h.Contains("성별") || h == "성" || h.Contains("남녀")) && colGender == -1) colGender = kv.Key;
+                else if (h.Contains("국어") && colKor == -1) colKor = kv.Key;
+                else if (h.Contains("수학") && colMath == -1) colMath = kv.Key;
+                else if ((h.Contains("석차") || h.Contains("등수") || h.Contains("순위")) && colRank == -1) colRank = kv.Key;
+                else if ((h.Contains("합계") || h.Contains("점수") || h.Contains("총점") || h.Contains("성적") || h.Contains("평균")) && colScore == -1) colScore = kv.Key;
+                else if ((h.Contains("비고") || h.Contains("특이사항") || h.Contains("특기") || h.Contains("참고") || h.Contains("메모")) && colRemarks == -1) colRemarks = kv.Key;
+            }
+
+            if (colClass == -1)
+            {
+                // 업로드용 표준 양식: [번호, 이름, 성별, 국어, 수학, 합계, 석차, 비고] 8개 컬럼
+                if (colNum == -1) colNum = 0;
+                if (colName == -1) colName = 1;
+                if (colGender == -1) colGender = 2;
+                if (colKor == -1) colKor = 3;
+                if (colMath == -1) colMath = 4;
+                if (colScore == -1) colScore = 5;
+                if (colRank == -1) colRank = 6;
+                if (colRemarks == -1) colRemarks = 7;
+            }
+            else
+            {
+                // 10개 컬럼: [반(이전반), 번호(이전반 번호), 이름, 성별, 국어, 수학, 합계, 석차, 진급반, 비고]
+                if (colNum == -1) colNum = 1;
+                if (colName == -1) colName = 2;
+                if (colGender == -1) colGender = 3;
+                if (colKor == -1) colKor = 4;
+                if (colMath == -1) colMath = 5;
+                if (colScore == -1) colScore = 6;
+                if (colRank == -1) colRank = 7;
+                if (colRemarks == -1) colRemarks = (colHeaders.Count > 9 ? 9 : 8);
+            }
+
+            for (int r = headerRowIdx + 1; r < rows.Count; r++)
+            {
+                var rowValues = rows[r];
+                string name = rowValues.ContainsKey(colName) ? (rowValues[colName] ?? "").Trim() : "";
+                if (string.IsNullOrEmpty(name)) continue;
+                string nameClean = name.Replace(" ", "");
+                if (nameClean == "이름" || nameClean == "성명" || nameClean == "학생명") continue;
+
+                string prevClass = (colClass != -1 && rowValues.ContainsKey(colClass)) ? (rowValues[colClass] ?? "").Trim() : sheetName;
+                if (string.IsNullOrEmpty(prevClass)) prevClass = sheetName;
+
+                string prevNum = (colNum != -1 && rowValues.ContainsKey(colNum)) ? (rowValues[colNum] ?? "").Trim() : "";
+                if (prevNum.EndsWith(".0")) prevNum = prevNum.Substring(0, prevNum.Length - 2);
+                if (string.IsNullOrEmpty(prevNum)) prevNum = (students.Count + 1).ToString();
+
+                string gender = (colGender != -1 && rowValues.ContainsKey(colGender)) ? (rowValues[colGender] ?? "").Trim() : "남";
+                if (gender.Contains("여") || gender.StartsWith("F", StringComparison.OrdinalIgnoreCase) || gender.StartsWith("W", StringComparison.OrdinalIgnoreCase) || gender == "2") gender = "여";
+                else gender = "남";
+
+                string rankStr = (colRank != -1 && rowValues.ContainsKey(colRank)) ? (rowValues[colRank] ?? "").Trim() : "99";
+                string scoreStr = (colScore != -1 && rowValues.ContainsKey(colScore)) ? (rowValues[colScore] ?? "").Trim() : "0";
+                string korStr = (colKor != -1 && rowValues.ContainsKey(colKor)) ? (rowValues[colKor] ?? "").Trim() : "0";
+                string mathStr = (colMath != -1 && rowValues.ContainsKey(colMath)) ? (rowValues[colMath] ?? "").Trim() : "0";
+                string remarks = (colRemarks != -1 && rowValues.ContainsKey(colRemarks)) ? (rowValues[colRemarks] ?? "").Trim() : "";
+
+                double rankD = 99;
+                if (!double.TryParse(rankStr, NumberStyles.Any, CultureInfo.InvariantCulture, out rankD)) rankD = 99;
+                int rank = (int)Math.Round(rankD);
+
+                double score = 0;
+                double.TryParse(scoreStr, NumberStyles.Any, CultureInfo.InvariantCulture, out score);
+                double kor = 0, math = 0;
+                double.TryParse(korStr, NumberStyles.Any, CultureInfo.InvariantCulture, out kor);
+                double.TryParse(mathStr, NumberStyles.Any, CultureInfo.InvariantCulture, out math);
+                if (score <= 0 && (kor > 0 || math > 0)) score = kor + math;
+
+                StudentRecord std = new StudentRecord
                 {
-                    // 업로드용 표준 양식: [번호, 이름, 성별, 국어, 수학, 합계, 석차, 비고] 8개 컬럼
-                    if (colNum == -1) colNum = 0;
-                    if (colName == -1) colName = 1;
-                    if (colGender == -1) colGender = 2;
-                    if (colKor == -1) colKor = 3;
-                    if (colMath == -1) colMath = 4;
-                    if (colScore == -1) colScore = 5;
-                    if (colRank == -1) colRank = 6;
-                    if (colRemarks == -1) colRemarks = 7;
-                }
-                else
-                {
-                    // 10개 컬럼: [반(이전반), 번호(이전반 번호), 이름, 성별, 국어, 수학, 합계, 석차, 진급반, 비고]
-                    if (colNum == -1) colNum = 1;
-                    if (colName == -1) colName = 2;
-                    if (colGender == -1) colGender = 3;
-                    if (colKor == -1) colKor = 4;
-                    if (colMath == -1) colMath = 5;
-                    if (colScore == -1) colScore = 6;
-                    if (colRank == -1) colRank = 7;
-                    if (colRemarks == -1) colRemarks = (colHeaders.Count > 9 ? 9 : 8);
-                }
+                    Id = prevClass + "_" + prevNum + "_" + name + "_" + r,
+                    PrevClass = prevClass,
+                    PrevNumber = prevNum,
+                    Name = name,
+                    KoreanScore = kor,
+                    MathScore = math,
+                    Gender = gender,
+                    Rank = rank,
+                    Score = score,
+                    Remarks = remarks,
+                    IsSpecial = NameParser.IsSpecialStudent(remarks),
+                    SeparateFromNames = NameParser.ParseSeparationRequests(remarks),
+                    TwinNames = NameParser.ParseTwinRequests(remarks),
+                    SameClassNames = NameParser.ParseSameClassRequests(remarks)
+                };
 
-                for (int r = headerRowIdx + 1; r < rowNodes.Count; r++)
-                {
-                    XmlNode row = rowNodes[r];
-                    Dictionary<int, string> rowValues = new Dictionary<int, string>();
-                    foreach (XmlNode c in row.ChildNodes)
-                    {
-                        if (!string.Equals(c.LocalName, "c", StringComparison.OrdinalIgnoreCase)) continue;
-                        int colIdx = GetColumnIndex(GetAttr(c, "r"));
-                        rowValues[colIdx] = GetCellValue(c, sharedStrings);
-                    }
+                string sur, first;
+                NameParser.ParseName(name, out sur, out first);
+                std.Surname = sur;
+                std.FirstName = first;
 
-                    string name = rowValues.ContainsKey(colName) ? rowValues[colName].Trim() : "";
-                    if (string.IsNullOrEmpty(name)) continue;
-                    if (name == "이름" || name == "성명" || name == "학생명") continue;
-
-                    string prevClass = (colClass != -1 && rowValues.ContainsKey(colClass)) ? rowValues[colClass].Trim() : sheetName;
-                    if (string.IsNullOrEmpty(prevClass)) prevClass = sheetName;
-
-                    string prevNum = (colNum != -1 && rowValues.ContainsKey(colNum)) ? rowValues[colNum].Trim() : "";
-                    string gender = (colGender != -1 && rowValues.ContainsKey(colGender)) ? rowValues[colGender].Trim() : "남";
-                    if (gender.Contains("여") || gender.StartsWith("F", StringComparison.OrdinalIgnoreCase) || gender.StartsWith("W", StringComparison.OrdinalIgnoreCase)) gender = "여";
-                    else gender = "남";
-
-                    string rankStr = (colRank != -1 && rowValues.ContainsKey(colRank)) ? rowValues[colRank].Trim() : "99";
-                    string scoreStr = (colScore != -1 && rowValues.ContainsKey(colScore)) ? rowValues[colScore].Trim() : "0";
-                    string korStr = (colKor != -1 && rowValues.ContainsKey(colKor)) ? rowValues[colKor].Trim() : "0";
-                    string mathStr = (colMath != -1 && rowValues.ContainsKey(colMath)) ? rowValues[colMath].Trim() : "0";
-                    string remarks = (colRemarks != -1 && rowValues.ContainsKey(colRemarks)) ? rowValues[colRemarks].Trim() : "";
-
-                    int rank = 99;
-                    int.TryParse(rankStr, out rank);
-                    double score = 0;
-                    double.TryParse(scoreStr, out score);
-                    int kor = 0, math = 0;
-                    int.TryParse(korStr, out kor);
-                    int.TryParse(mathStr, out math);
-                    if (score <= 0 && (kor > 0 || math > 0)) score = kor + math;
-
-                    StudentRecord std = new StudentRecord
-                    {
-                        Id = prevClass + "_" + prevNum + "_" + name,
-                        PrevClass = prevClass,
-                        PrevNumber = prevNum,
-                        Name = name,
-                        KoreanScore = kor,
-                        MathScore = math,
-                        Gender = gender,
-                        Rank = rank,
-                        Score = score,
-                        Remarks = remarks,
-                        IsSpecial = NameParser.IsSpecialStudent(remarks),
-                        SeparateFromNames = NameParser.ParseSeparationRequests(remarks),
-                        TwinNames = NameParser.ParseTwinRequests(remarks)
-                    };
-
-                    string sur, first;
-                    NameParser.ParseName(name, out sur, out first);
-                    std.Surname = sur;
-                    std.FirstName = first;
-
-                    students.Add(std);
-                }
+                students.Add(std);
             }
             return students;
         }
@@ -555,33 +708,20 @@ namespace SmartClassAssigner
             if (cellNode == null) return "";
             string type = GetAttr(cellNode, "t");
 
-            // 1. inlineStr: <is><t>val</t></is>
-            XmlNode isNode = cellNode["is"];
+            // 1. inlineStr: <is><t>val</t></is> (네임스페이스 무관)
+            XmlNode isNode = FindChildByLocalName(cellNode, "is");
             if (isNode != null)
             {
-                StringBuilder sb = new StringBuilder();
-                XmlNodeList tList = isNode.SelectNodes(".//t");
-                if (tList != null && tList.Count > 0)
-                {
-                    foreach (XmlNode tn in tList) sb.Append(tn.InnerText);
-                }
-                else
-                {
-                    sb.Append(isNode.InnerText);
-                }
-                return sb.ToString();
+                return CollectTextSkipRuby(isNode);
             }
 
             // 2. Direct text node <t>
-            XmlNode tDirect = cellNode["t"];
-            if (tDirect != null) return tDirect.InnerText;
+            XmlNode tDirect = FindChildByLocalName(cellNode, "t");
+            if (tDirect != null) return tDirect.InnerText ?? "";
 
-            // 3. Value node <v>
-            XmlNode vNode = cellNode["v"];
-            if (vNode == null)
-            {
-                return cellNode.InnerText ?? "";
-            }
+            // 3. Value node <v> (수식 셀에서 <f>를 읽지 않고 계산 캐시 값 <v>만 읽음)
+            XmlNode vNode = FindChildByLocalName(cellNode, "v");
+            if (vNode == null) return "";
 
             string val = vNode.InnerText ?? "";
             if (type == "s")
@@ -599,124 +739,642 @@ namespace SmartClassAssigner
             return val;
         }
 
-        public static Dictionary<string, List<StudentRecord>> ReadCsv(string filePath)
+        // =========================================================
+        // 3-A. 구형 .xls (OLE2 BIFF8) 순수 C# 파서
+        // =========================================================
+        private static Dictionary<string, List<StudentRecord>> ReadBiff8Xls(byte[] fileBytes)
         {
             var result = new Dictionary<string, List<StudentRecord>>();
-            string[] lines = null;
-            try
+            byte[] wb = ExtractOle2WorkbookStream(fileBytes);
+            if (wb == null || wb.Length < 4) return result;
+
+            List<string> sst = new List<string>();
+            List<KeyValuePair<int, string>> sheets = new List<KeyValuePair<int, string>>();
+
+            int pos = 0;
+            while (pos + 4 <= wb.Length)
             {
-                string text = File.ReadAllText(filePath, Encoding.UTF8);
-                if (text.Contains(""))
+                ushort recType = BitConverter.ToUInt16(wb, pos);
+                ushort recLen = BitConverter.ToUInt16(wb, pos + 2);
+                int dataStart = pos + 4;
+                if (dataStart + recLen > wb.Length) break;
+
+                if (recType == 0x0085 && recLen >= 8) // BOUNDSHEET
                 {
-                    text = File.ReadAllText(filePath, Encoding.Default);
+                    int bofOffset = BitConverter.ToInt32(wb, dataStart);
+                    int nameLen = wb[dataStart + 6];
+                    int flags = wb[dataStart + 7];
+                    bool isUnicode = (flags & 0x01) != 0;
+                    string sName = DecodeBiffRawString(wb, dataStart + 8, nameLen, isUnicode, wb.Length);
+                    if (string.IsNullOrEmpty(sName)) sName = (sheets.Count + 1) + "반";
+                    sheets.Add(new KeyValuePair<int, string>(bofOffset, sName));
                 }
-                lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            }
-            catch
-            {
-                try { lines = File.ReadAllLines(filePath, Encoding.Default); } catch { return result; }
+                else if (recType == 0x00FC) // SST (+ CONTINUE 0x003C)
+                {
+                    List<byte[]> sstChunks = new List<byte[]>();
+                    byte[] firstChunk = new byte[recLen];
+                    Buffer.BlockCopy(wb, dataStart, firstChunk, 0, recLen);
+                    sstChunks.Add(firstChunk);
+
+                    int nextPos = dataStart + recLen;
+                    while (nextPos + 4 <= wb.Length)
+                    {
+                        ushort nType = BitConverter.ToUInt16(wb, nextPos);
+                        ushort nLen = BitConverter.ToUInt16(wb, nextPos + 2);
+                        if (nType != 0x003C || nextPos + 4 + nLen > wb.Length) break;
+                        byte[] contChunk = new byte[nLen];
+                        Buffer.BlockCopy(wb, nextPos + 4, contChunk, 0, nLen);
+                        sstChunks.Add(contChunk);
+                        nextPos += 4 + nLen;
+                    }
+                    sst = ParseBiff8Sst(sstChunks);
+                    pos = nextPos;
+                    continue;
+                }
+
+                pos = dataStart + recLen;
+                if (recType == 0x000A && sheets.Count > 0 && sst.Count >= 0) break;
             }
 
-            if (lines == null || lines.Length < 2) return result;
-
-            string[] headers = lines[0].Split(new char[] { ',', '\t' });
-            int colClass = -1, colNum = -1, colName = -1, colGender = -1, colKor = -1, colMath = -1, colRank = -1, colScore = -1, colRemarks = -1;
-            for (int i = 0; i < headers.Length; i++)
+            foreach (var sh in sheets)
             {
-                string h = headers[i].Trim().Replace(" ", "");
-                if ((h.Contains("반") || h.Contains("학급") || h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반")) && !h.Contains("진급") && !h.Contains("배정") && colClass == -1) colClass = i;
-                else if ((h.Contains("번호") || h.Contains("순번") || h == "번") && !h.Contains("새번호") && colNum == -1) colNum = i;
-                else if ((h.Contains("이름") || h.Contains("성명") || h.Contains("학생")) && colName == -1) colName = i;
-                else if ((h.Contains("성별") || h == "성") && colGender == -1) colGender = i;
-                else if (h.Contains("국어") && colKor == -1) colKor = i;
-                else if (h.Contains("수학") && colMath == -1) colMath = i;
-                else if ((h.Contains("석차") || h.Contains("등수") || h.Contains("순위")) && colRank == -1) colRank = i;
-                else if ((h.Contains("합계") || h.Contains("점수") || h.Contains("총점") || h.Contains("성적")) && colScore == -1) colScore = i;
-                else if ((h.Contains("비고") || h.Contains("특기") || h.Contains("참고") || h.Contains("메모")) && colRemarks == -1) colRemarks = i;
+                int sp = sh.Key;
+                if (sp < 0 || sp + 4 > wb.Length) continue;
+                var cellRows = new SortedDictionary<int, Dictionary<int, string>>();
+                int lastFormulaRow = -1, lastFormulaCol = -1;
+
+                while (sp + 4 <= wb.Length)
+                {
+                    ushort rType = BitConverter.ToUInt16(wb, sp);
+                    ushort rLen = BitConverter.ToUInt16(wb, sp + 2);
+                    int ds = sp + 4;
+                    if (ds + rLen > wb.Length) break;
+
+                    if (rType == 0x000A) break; // EOF
+                    if (rType == 0x00FD && rLen >= 10) // LABELSST
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        int idx = BitConverter.ToInt32(wb, ds + 6);
+                        if (idx >= 0 && idx < sst.Count) SetGridCell(cellRows, r, c, sst[idx]);
+                    }
+                    else if ((rType == 0x0204 || rType == 0x00D6) && rLen >= 8) // LABEL / RSTRING
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        int slen = BitConverter.ToUInt16(wb, ds + 6);
+                        bool uni = (rLen > 8) && (wb[ds + 8] & 0x01) != 0;
+                        string val = DecodeBiffRawString(wb, ds + 9, slen, uni, ds + rLen);
+                        SetGridCell(cellRows, r, c, val);
+                    }
+                    else if (rType == 0x0203 && rLen >= 14) // NUMBER
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        double num = BitConverter.ToDouble(wb, ds + 6);
+                        SetGridCell(cellRows, r, c, num.ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (rType == 0x027E && rLen >= 10) // RK
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        uint rk = BitConverter.ToUInt32(wb, ds + 6);
+                        SetGridCell(cellRows, r, c, DecodeRk(rk).ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (rType == 0x00BD && rLen >= 6) // MULRK
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int colFirst = BitConverter.ToUInt16(wb, ds + 2);
+                        int count = (rLen - 6) / 6;
+                        for (int k = 0; k < count; k++)
+                        {
+                            uint rk = BitConverter.ToUInt32(wb, ds + 4 + k * 6 + 2);
+                            SetGridCell(cellRows, r, colFirst + k, DecodeRk(rk).ToString(CultureInfo.InvariantCulture));
+                        }
+                    }
+                    else if (rType == 0x0006 && rLen >= 14) // FORMULA
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        ushort flag = BitConverter.ToUInt16(wb, ds + 12);
+                        if (flag != 0xFFFF)
+                        {
+                            double num = BitConverter.ToDouble(wb, ds + 6);
+                            SetGridCell(cellRows, r, c, num.ToString(CultureInfo.InvariantCulture));
+                            lastFormulaRow = -1;
+                        }
+                        else if (wb[ds + 6] == 0)
+                        {
+                            lastFormulaRow = r;
+                            lastFormulaCol = c;
+                        }
+                    }
+                    else if (rType == 0x0207 && rLen >= 3 && lastFormulaRow >= 0) // STRING (formula result)
+                    {
+                        int slen = BitConverter.ToUInt16(wb, ds);
+                        bool uni = (wb[ds + 2] & 0x01) != 0;
+                        string val = DecodeBiffRawString(wb, ds + 3, slen, uni, ds + rLen);
+                        SetGridCell(cellRows, lastFormulaRow, lastFormulaCol, val);
+                        lastFormulaRow = -1;
+                    }
+                    else if (rType == 0x0205 && rLen >= 8) // BOOLERR
+                    {
+                        int r = BitConverter.ToUInt16(wb, ds);
+                        int c = BitConverter.ToUInt16(wb, ds + 2);
+                        if (wb[ds + 7] == 0) SetGridCell(cellRows, r, c, wb[ds + 6] != 0 ? "TRUE" : "FALSE");
+                    }
+
+                    sp = ds + rLen;
+                }
+
+                var rowList = new List<Dictionary<int, string>>(cellRows.Values);
+                var students = ParseRowGrid(rowList, sh.Value);
+                if (students.Count > 0)
+                {
+                    string uniqueKey = sh.Value;
+                    int suffix = 2;
+                    while (result.ContainsKey(uniqueKey)) uniqueKey = sh.Value + "_" + (suffix++);
+                    result[uniqueKey] = students;
+                }
             }
+            return result;
+        }
 
-            if (colClass == -1)
+        private static void SetGridCell(SortedDictionary<int, Dictionary<int, string>> grid, int r, int c, string val)
+        {
+            Dictionary<int, string> row;
+            if (!grid.TryGetValue(r, out row))
             {
-                // 업로드용 표준 양식: [번호, 이름, 성별, 국어, 수학, 합계, 석차, 비고] 8개 컬럼
-                if (colNum == -1) colNum = 0;
-                if (colName == -1) colName = 1;
-                if (colGender == -1) colGender = 2;
-                if (colKor == -1) colKor = 3;
-                if (colMath == -1) colMath = 4;
-                if (colScore == -1) colScore = 5;
-                if (colRank == -1) colRank = 6;
-                if (colRemarks == -1) colRemarks = 7;
+                row = new Dictionary<int, string>();
+                grid[r] = row;
+            }
+            row[c] = val;
+        }
+
+        private static double DecodeRk(uint rk)
+        {
+            double val;
+            if ((rk & 0x02) != 0)
+            {
+                int intVal = unchecked((int)rk) >> 2;
+                val = intVal;
             }
             else
             {
-                // 10개 컬럼: [반(이전반), 번호(이전반 번호), 이름, 성별, 국어, 수학, 합계, 석차, 진급반, 비고]
-                if (colNum == -1) colNum = 1;
-                if (colName == -1) colName = 2;
-                if (colGender == -1) colGender = 3;
-                if (colKor == -1) colKor = 4;
-                if (colMath == -1) colMath = 5;
-                if (colScore == -1) colScore = 6;
-                if (colRank == -1) colRank = 7;
-                if (colRemarks == -1) colRemarks = (headers.Length > 9 ? 9 : 8);
+                ulong bits = ((ulong)(rk & 0xFFFFFFFC)) << 32;
+                val = BitConverter.Int64BitsToDouble(unchecked((long)bits));
+            }
+            if ((rk & 0x01) != 0) val /= 100.0;
+            return val;
+        }
+
+        private static string DecodeBiffRawString(byte[] buf, int offset, int charCount, bool isUnicode, int limit)
+        {
+            if (charCount <= 0 || offset >= limit) return "";
+            if (isUnicode)
+            {
+                int byteLen = Math.Min(charCount * 2, limit - offset);
+                return Encoding.Unicode.GetString(buf, offset, byteLen);
+            }
+            int len = Math.Min(charCount, limit - offset);
+            return Encoding.GetEncoding(1252).GetString(buf, offset, len);
+        }
+
+        private static List<string> ParseBiff8Sst(List<byte[]> chunks)
+        {
+            List<string> result = new List<string>();
+            if (chunks.Count == 0 || chunks[0].Length < 8) return result;
+
+            int totalUnique = BitConverter.ToInt32(chunks[0], 4);
+            int ci = 0;
+            int off = 8;
+
+            Func<int> readByte = () =>
+            {
+                while (ci < chunks.Count && off >= chunks[ci].Length) { ci++; off = 0; }
+                if (ci >= chunks.Count) return -1;
+                return chunks[ci][off++];
+            };
+
+            Func<int> readU16 = () =>
+            {
+                int b0 = readByte();
+                int b1 = readByte();
+                if (b0 < 0 || b1 < 0) return -1;
+                return b0 | (b1 << 8);
+            };
+
+            Func<int> readI32 = () =>
+            {
+                int b0 = readByte(), b1 = readByte(), b2 = readByte(), b3 = readByte();
+                if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) return -1;
+                return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+            };
+
+            Action<int> skipBytes = (count) =>
+            {
+                int rem = count;
+                while (rem > 0 && ci < chunks.Count)
+                {
+                    int avail = chunks[ci].Length - off;
+                    if (avail <= 0) { ci++; off = 0; continue; }
+                    int take = Math.Min(rem, avail);
+                    off += take;
+                    rem -= take;
+                }
+            };
+
+            for (int s = 0; s < totalUnique && ci < chunks.Count; s++)
+            {
+                int charLen = readU16();
+                int flags = readByte();
+                if (charLen < 0 || flags < 0) break;
+
+                bool isUni = (flags & 0x01) != 0;
+                bool hasExt = (flags & 0x04) != 0;
+                bool hasRich = (flags & 0x08) != 0;
+
+                int cRun = hasRich ? readU16() : 0;
+                int cbExt = hasExt ? readI32() : 0;
+
+                StringBuilder sb = new StringBuilder(charLen);
+                int remChars = charLen;
+                while (remChars > 0 && ci < chunks.Count)
+                {
+                    if (off >= chunks[ci].Length)
+                    {
+                        ci++;
+                        off = 0;
+                        if (ci >= chunks.Count) break;
+                        // CONTINUE 레코드 시작 시 첫 바이트는 인코딩 플래그
+                        int contFlag = chunks[ci][off++];
+                        isUni = (contFlag & 0x01) != 0;
+                    }
+                    int availBytes = chunks[ci].Length - off;
+                    int charsInChunk = isUni ? Math.Min(remChars, availBytes / 2) : Math.Min(remChars, availBytes);
+                    if (charsInChunk > 0)
+                    {
+                        int byteCount = isUni ? charsInChunk * 2 : charsInChunk;
+                        sb.Append(isUni
+                            ? Encoding.Unicode.GetString(chunks[ci], off, byteCount)
+                            : Encoding.GetEncoding(1252).GetString(chunks[ci], off, byteCount));
+                        off += byteCount;
+                        remChars -= charsInChunk;
+                    }
+                    else
+                    {
+                        ci++;
+                        off = 0;
+                        if (ci < chunks.Count)
+                        {
+                            int contFlag = chunks[ci][off++];
+                            isUni = (contFlag & 0x01) != 0;
+                        }
+                    }
+                }
+
+                if (cRun > 0) skipBytes(cRun * 4);
+                if (cbExt > 0) skipBytes(cbExt);
+                result.Add(sb.ToString());
+            }
+            return result;
+        }
+
+        private static byte[] ExtractOle2WorkbookStream(byte[] data)
+        {
+            if (data.Length < 512) return null;
+            int sectorSize = 1 << BitConverter.ToUInt16(data, 30);
+            int miniSectorSize = 1 << BitConverter.ToUInt16(data, 32);
+            int firstDirSec = BitConverter.ToInt32(data, 48);
+            int miniCutoff = BitConverter.ToInt32(data, 56);
+            int firstMiniFatSec = BitConverter.ToInt32(data, 60);
+            int firstDifatSec = BitConverter.ToInt32(data, 68);
+            int numDifatSecs = BitConverter.ToInt32(data, 72);
+
+            List<int> fatSectors = new List<int>();
+            for (int i = 0; i < 109; i++)
+            {
+                int sec = BitConverter.ToInt32(data, 76 + i * 4);
+                if (sec >= 0) fatSectors.Add(sec);
+            }
+            int dSec = firstDifatSec;
+            for (int d = 0; d < numDifatSecs && dSec >= 0; d++)
+            {
+                int dOff = (dSec + 1) * sectorSize;
+                if (dOff + sectorSize > data.Length) break;
+                int entries = (sectorSize / 4) - 1;
+                for (int i = 0; i < entries; i++)
+                {
+                    int sec = BitConverter.ToInt32(data, dOff + i * 4);
+                    if (sec >= 0) fatSectors.Add(sec);
+                }
+                dSec = BitConverter.ToInt32(data, dOff + sectorSize - 4);
             }
 
-            for (int r = 1; r < lines.Length; r++)
+            List<int> fat = new List<int>(fatSectors.Count * (sectorSize / 4));
+            foreach (int fs in fatSectors)
             {
-                string[] parts = lines[r].Split(new char[] { ',', '\t' });
-                if (parts.Length <= colName) continue;
-
-                string name = parts[colName].Trim();
-                if (string.IsNullOrEmpty(name)) continue;
-
-                string prevClass = (colClass != -1 && parts.Length > colClass) ? parts[colClass].Trim() : "1반";
-                if (string.IsNullOrEmpty(prevClass)) prevClass = "1반";
-
-                string prevNum = (colNum != -1 && parts.Length > colNum) ? parts[colNum].Trim() : "";
-                string gender = (colGender != -1 && parts.Length > colGender) ? parts[colGender].Trim() : "남";
-                if (gender.Contains("여") || gender.StartsWith("F", StringComparison.OrdinalIgnoreCase) || gender.StartsWith("W", StringComparison.OrdinalIgnoreCase)) gender = "여";
-                else gender = "남";
-
-                string rankStr = (colRank != -1 && parts.Length > colRank) ? parts[colRank].Trim() : "99";
-                string scoreStr = (colScore != -1 && parts.Length > colScore) ? parts[colScore].Trim() : "0";
-                string korStr = (colKor != -1 && parts.Length > colKor) ? parts[colKor].Trim() : "0";
-                string mathStr = (colMath != -1 && parts.Length > colMath) ? parts[colMath].Trim() : "0";
-                string remarks = (colRemarks != -1 && parts.Length > colRemarks) ? parts[colRemarks].Trim() : "";
-
-                int rank = 99;
-                int.TryParse(rankStr, out rank);
-                double score = 0;
-                double.TryParse(scoreStr, out score);
-                int kor = 0, math = 0;
-                int.TryParse(korStr, out kor);
-                int.TryParse(mathStr, out math);
-                if (score <= 0 && (kor > 0 || math > 0)) score = kor + math;
-
-                StudentRecord std = new StudentRecord
+                int sOff = (fs + 1) * sectorSize;
+                if (sOff + sectorSize > data.Length) continue;
+                for (int i = 0; i < sectorSize; i += 4)
                 {
-                    Id = prevClass + "_" + prevNum + "_" + name,
-                    PrevClass = prevClass,
-                    PrevNumber = prevNum,
-                    Name = name,
-                    KoreanScore = kor,
-                    MathScore = math,
-                    Gender = gender,
-                    Rank = rank,
-                    Score = score,
-                    Remarks = remarks,
-                    IsSpecial = NameParser.IsSpecialStudent(remarks),
-                    SeparateFromNames = NameParser.ParseSeparationRequests(remarks),
-                    TwinNames = NameParser.ParseTwinRequests(remarks)
-                };
-                string sur, first;
-                NameParser.ParseName(name, out sur, out first);
-                std.Surname = sur;
-                std.FirstName = first;
+                    fat.Add(BitConverter.ToInt32(data, sOff + i));
+                }
+            }
 
-                if (!result.ContainsKey(prevClass)) result[prevClass] = new List<StudentRecord>();
-                result[prevClass].Add(std);
+            Func<int, int, byte[]> readChain = (startSec, maxLen) =>
+            {
+                using (MemoryStream outMs = new MemoryStream())
+                {
+                    int cur = startSec;
+                    HashSet<int> visited = new HashSet<int>();
+                    while (cur >= 0 && cur < fat.Count && !visited.Contains(cur))
+                    {
+                        visited.Add(cur);
+                        int off = (cur + 1) * sectorSize;
+                        if (off + sectorSize <= data.Length) outMs.Write(data, off, sectorSize);
+                        cur = fat[cur];
+                    }
+                    byte[] arr = outMs.ToArray();
+                    if (maxLen > 0 && arr.Length > maxLen)
+                    {
+                        byte[] trimmed = new byte[maxLen];
+                        Buffer.BlockCopy(arr, 0, trimmed, 0, maxLen);
+                        return trimmed;
+                    }
+                    return arr;
+                }
+            };
+
+            byte[] dirBytes = readChain(firstDirSec, -1);
+            byte[] miniStream = null;
+            List<int> miniFat = null;
+
+            int wbStart = -1;
+            int wbSize = 0;
+            for (int off = 0; off + 128 <= dirBytes.Length; off += 128)
+            {
+                byte entryType = dirBytes[off + 66];
+                int nameBytesLen = BitConverter.ToUInt16(dirBytes, off + 64);
+                if (nameBytesLen < 2 || nameBytesLen > 64) continue;
+                string entryName = Encoding.Unicode.GetString(dirBytes, off, nameBytesLen - 2);
+                int startSec = BitConverter.ToInt32(dirBytes, off + 116);
+                int size = BitConverter.ToInt32(dirBytes, off + 120);
+
+                if (entryType == 5) // Root Entry
+                {
+                    miniStream = readChain(startSec, size);
+                }
+                else if (entryType == 2 &&
+                         (string.Equals(entryName, "Workbook", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(entryName, "Book", StringComparison.OrdinalIgnoreCase)))
+                {
+                    wbStart = startSec;
+                    wbSize = size;
+                }
+            }
+
+            if (wbStart < 0 || wbSize <= 0) return null;
+            if (wbSize >= miniCutoff || miniStream == null) return readChain(wbStart, wbSize);
+
+            byte[] miniFatBytes = readChain(firstMiniFatSec, -1);
+            miniFat = new List<int>(miniFatBytes.Length / 4);
+            for (int i = 0; i < miniFatBytes.Length; i += 4) miniFat.Add(BitConverter.ToInt32(miniFatBytes, i));
+
+            using (MemoryStream mOut = new MemoryStream())
+            {
+                int cur = wbStart;
+                HashSet<int> visited = new HashSet<int>();
+                while (cur >= 0 && cur < miniFat.Count && !visited.Contains(cur) && mOut.Length < wbSize)
+                {
+                    visited.Add(cur);
+                    int off = cur * miniSectorSize;
+                    if (off + miniSectorSize <= miniStream.Length)
+                    {
+                        int toCopy = Math.Min(miniSectorSize, wbSize - (int)mOut.Length);
+                        mOut.Write(miniStream, off, toCopy);
+                    }
+                    cur = miniFat[cur];
+                }
+                return mOut.ToArray();
+            }
+        }
+
+        // =========================================================
+        // 3-B. HTML 테이블 (.xls 웹 저장) & SpreadsheetML 2003 XML 파서
+        // =========================================================
+        private static Dictionary<string, List<StudentRecord>> ReadHtmlTable(string html)
+        {
+            var result = new Dictionary<string, List<StudentRecord>>();
+            var tableMatches = Regex.Matches(html, @"<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+            int sheetIdx = 1;
+            foreach (Match tm in tableMatches)
+            {
+                var rows = new List<Dictionary<int, string>>();
+                var trMatches = Regex.Matches(tm.Groups[1].Value, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase);
+                foreach (Match tr in trMatches)
+                {
+                    var rowDict = new Dictionary<int, string>();
+                    int col = 0;
+                    var tdMatches = Regex.Matches(tr.Groups[1].Value, @"<t[dh]\b[^>]*>([\s\S]*?)</t[dh]>", RegexOptions.IgnoreCase);
+                    foreach (Match td in tdMatches)
+                    {
+                        string inner = Regex.Replace(td.Groups[1].Value, @"<[^>]+>", " ");
+                        inner = DecodeHtmlEntities(inner).Trim();
+                        rowDict[col++] = inner;
+                    }
+                    if (rowDict.Count > 0) rows.Add(rowDict);
+                }
+                if (rows.Count > 1)
+                {
+                    string sName = sheetIdx + "반";
+                    var students = ParseRowGrid(rows, sName);
+                    if (students.Count > 0)
+                    {
+                        result[sName] = students;
+                        sheetIdx++;
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static string DecodeHtmlEntities(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("&nbsp;", " ").Replace("&amp;", "&").Replace("&lt;", "<").Replace("&gt;", ">").Replace("&quot;", "\"").Replace("&#39;", "'");
+        }
+
+        private static Dictionary<string, List<StudentRecord>> ReadSpreadsheetXml(string xmlText)
+        {
+            var result = new Dictionary<string, List<StudentRecord>>();
+            XmlDocument doc = new XmlDocument();
+            doc.LoadXml(xmlText);
+            int fallbackIdx = 1;
+            foreach (XmlNode ws in GetElementsByLocalName(doc, "Worksheet"))
+            {
+                string sheetName = GetAttr(ws, "ss:Name") ?? GetAttr(ws, "Name") ?? (fallbackIdx + "반");
+                var rows = new List<Dictionary<int, string>>();
+                foreach (XmlNode rowNode in ws.SelectNodes(".//*[local-name()='Row']"))
+                {
+                    var rowDict = new Dictionary<int, string>();
+                    int col = 0;
+                    foreach (XmlNode cellNode in rowNode.ChildNodes)
+                    {
+                        if (!string.Equals(cellNode.LocalName, "Cell", StringComparison.OrdinalIgnoreCase)) continue;
+                        string idxAttr = GetAttr(cellNode, "ss:Index") ?? GetAttr(cellNode, "Index");
+                        int explicitIdx;
+                        if (!string.IsNullOrEmpty(idxAttr) && int.TryParse(idxAttr, out explicitIdx) && explicitIdx > 0)
+                        {
+                            col = explicitIdx - 1;
+                        }
+                        XmlNode dataNode = FindChildByLocalName(cellNode, "Data");
+                        rowDict[col] = dataNode != null ? (dataNode.InnerText ?? "") : (cellNode.InnerText ?? "");
+                        col++;
+                    }
+                    rows.Add(rowDict);
+                }
+                var students = ParseRowGrid(rows, sheetName);
+                if (students.Count > 0)
+                {
+                    result[sheetName] = students;
+                    fallbackIdx++;
+                }
+            }
+            return result;
+        }
+
+        // =========================================================
+        // 3-C. RFC-4180 CSV/TSV 리더 (따옴표 쉼표 + 다중 반 블록 지원)
+        // =========================================================
+        public static Dictionary<string, List<StudentRecord>> ReadCsv(string filePath)
+        {
+            byte[] rawBytes = File.ReadAllBytes(filePath);
+            return ReadCsvText(DecodeTextSmart(rawBytes));
+        }
+
+        private static Dictionary<string, List<StudentRecord>> ReadCsvText(string text)
+        {
+            var result = new Dictionary<string, List<StudentRecord>>();
+            if (string.IsNullOrEmpty(text)) return result;
+
+            List<string[]> parsedLines = ParseCsvLines(text);
+            if (parsedLines.Count < 2) return result;
+
+            // 여러 학급 헤더가 세로로 이어져 있는 CSV도 자동 분리
+            List<List<Dictionary<int, string>>> blocks = new List<List<Dictionary<int, string>>>();
+            List<Dictionary<int, string>> currentBlock = new List<Dictionary<int, string>>();
+
+            foreach (string[] fields in parsedLines)
+            {
+                bool isEmptyRow = true;
+                bool isHeaderRow = false;
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    string f = (fields[i] ?? "").Trim();
+                    if (!string.IsNullOrEmpty(f)) isEmptyRow = false;
+                    string clean = f.Replace(" ", "");
+                    if (clean == "이름" || clean == "성명" || clean == "학생명") isHeaderRow = true;
+                }
+                if (isEmptyRow) continue;
+
+                if (isHeaderRow && currentBlock.Count > 1)
+                {
+                    blocks.Add(currentBlock);
+                    currentBlock = new List<Dictionary<int, string>>();
+                }
+
+                var rowDict = new Dictionary<int, string>();
+                for (int i = 0; i < fields.Length; i++) rowDict[i] = fields[i] ?? "";
+                currentBlock.Add(rowDict);
+            }
+            if (currentBlock.Count > 0) blocks.Add(currentBlock);
+
+            int sheetIdx = 1;
+            foreach (var block in blocks)
+            {
+                string defaultSheet = sheetIdx + "반";
+                var students = ParseRowGrid(block, defaultSheet);
+                foreach (var std in students)
+                {
+                    string key = std.PrevClass;
+                    if (!result.ContainsKey(key)) result[key] = new List<StudentRecord>();
+                    result[key].Add(std);
+                }
+                if (students.Count > 0) sheetIdx++;
             }
 
             return result;
+        }
+
+        private static List<string[]> ParseCsvLines(string text)
+        {
+            List<string[]> rows = new List<string[]>();
+            char delimiter = ',';
+            int firstNewline = text.IndexOf('\n');
+            string firstLine = firstNewline > 0 ? text.Substring(0, firstNewline) : text;
+            if (!firstLine.Contains(",") && firstLine.Contains("\t")) delimiter = '\t';
+
+            List<string> curRow = new List<string>();
+            StringBuilder curField = new StringBuilder();
+            bool inQuotes = false;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (inQuotes)
+                {
+                    if (ch == '"')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '"')
+                        {
+                            curField.Append('"');
+                            i++;
+                        }
+                        else
+                        {
+                            inQuotes = false;
+                        }
+                    }
+                    else
+                    {
+                        curField.Append(ch);
+                    }
+                }
+                else
+                {
+                    if (ch == '"')
+                    {
+                        inQuotes = true;
+                    }
+                    else if (ch == delimiter)
+                    {
+                        curRow.Add(curField.ToString());
+                        curField.Length = 0;
+                    }
+                    else if (ch == '\r')
+                    {
+                        // ignore CR, handle LF
+                    }
+                    else if (ch == '\n')
+                    {
+                        curRow.Add(curField.ToString());
+                        curField.Length = 0;
+                        rows.Add(curRow.ToArray());
+                        curRow.Clear();
+                    }
+                    else
+                    {
+                        curField.Append(ch);
+                    }
+                }
+            }
+            if (curField.Length > 0 || curRow.Count > 0)
+            {
+                curRow.Add(curField.ToString());
+                rows.Add(curRow.ToArray());
+            }
+            return rows;
         }
 
         public static void WriteStyledXlsx(string filePath, Dictionary<string, List<StudentRecord>> classSheets, bool isTemplate = false)
@@ -925,9 +1583,9 @@ namespace SmartClassAssigner
 
                 if (isTemplate)
                 {
-                    int kor = s.KoreanScore > 0 ? s.KoreanScore : (s.Score > 0 ? (int)(s.Score * 0.52) : 90);
-                    int math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? (int)(s.Score * 0.48) : 88);
-                    int total = s.Score > 0 ? (int)s.Score : (kor + math);
+                    double kor = s.KoreanScore > 0 ? s.KoreanScore : (s.Score > 0 ? Math.Round(s.Score * 0.52, 1) : 90);
+                    double math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? Math.Round(s.Score * 0.48, 1) : 88);
+                    double total = s.Score > 0 ? s.Score : (kor + math);
                     int rank = s.Rank > 0 ? s.Rank : (rowIdx - 1);
 
                     int remarkStyle = 2;
@@ -936,19 +1594,19 @@ namespace SmartClassAssigner
                     else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
                     else if (rem.Contains("다문화")) remarkStyle = 5;
                     else if (rem.Contains("학습부진")) remarkStyle = 6;
-                    else if (rem.Contains("분리요청")) remarkStyle = 7;
+                    else if (rem.Contains("분리")) remarkStyle = 7;
                     else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (NameParser.IsTwinRemark(rem)) remarkStyle = 9;
+                    else if (NameParser.IsTwinRemark(rem) || NameParser.IsSameClassRemark(rem)) remarkStyle = 9;
 
                     // 번호, 이름, 성별
                     sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"2\"><is><t>{1}</t></is></c>\n", rowIdx, EscapeXml(s.PrevNumber ?? ""));
                     sb.AppendFormat("      <c r=\"B{0}\" t=\"inlineStr\" s=\"2\"><is><t>{1}</t></is></c>\n", rowIdx, EscapeXml(s.Name ?? ""));
                     sb.AppendFormat("      <c r=\"C{0}\" t=\"inlineStr\" s=\"2\"><is><t>{1}</t></is></c>\n", rowIdx, EscapeXml(s.Gender ?? ""));
                     // 국어, 수학
-                    sb.AppendFormat("      <c r=\"D{0}\" s=\"2\"><v>{1}</v></c>\n", rowIdx, kor);
-                    sb.AppendFormat("      <c r=\"E{0}\" s=\"2\"><v>{1}</v></c>\n", rowIdx, math);
+                    sb.AppendFormat("      <c r=\"D{0}\" s=\"2\"><v>{1}</v></c>\n", rowIdx, kor.ToString("0.##", CultureInfo.InvariantCulture));
+                    sb.AppendFormat("      <c r=\"E{0}\" s=\"2\"><v>{1}</v></c>\n", rowIdx, math.ToString("0.##", CultureInfo.InvariantCulture));
                     // 합계 수식 (=D{rowIdx}+E{rowIdx})
-                    sb.AppendFormat("      <c r=\"F{0}\" s=\"2\"><f>D{0}+E{0}</f><v>{1}</v></c>\n", rowIdx, total);
+                    sb.AppendFormat("      <c r=\"F{0}\" s=\"2\"><f>D{0}+E{0}</f><v>{1}</v></c>\n", rowIdx, total.ToString("0.##", CultureInfo.InvariantCulture));
                     // 석차 수식 (=RANK(F{rowIdx}, $F$2:$F${maxRow}))
                     sb.AppendFormat("      <c r=\"G{0}\" s=\"2\"><f>RANK(F{0},$F$2:$F${1})</f><v>{2}</v></c>\n", rowIdx, maxRow, rank);
                     // 비고
@@ -956,18 +1614,18 @@ namespace SmartClassAssigner
                 }
                 else
                 {
-                    int kor = s.KoreanScore > 0 ? s.KoreanScore : (s.Score > 0 ? (int)(s.Score * 0.52) : 0);
-                    int math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? (int)(s.Score - kor) : 0);
-                    int total = s.Score > 0 ? (int)s.Score : (kor + math);
+                    double kor = s.KoreanScore > 0 ? s.KoreanScore : (s.Score > 0 ? Math.Round(s.Score * 0.52, 1) : 0);
+                    double math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? Math.Round(s.Score - kor, 1) : 0);
+                    double total = s.Score > 0 ? s.Score : (kor + math);
                     string[] vals = new string[]
                     {
                         s.PrevClass ?? "",
                         s.PrevNumber ?? "",
                         s.Name ?? "",
                         s.Gender ?? "",
-                        (kor > 0 || s.KoreanScore > 0) ? kor.ToString() : (total > 0 ? kor.ToString() : ""),
-                        (math > 0 || s.MathScore > 0) ? math.ToString() : (total > 0 ? math.ToString() : ""),
-                        total > 0 ? total.ToString() : "",
+                        (kor > 0 || s.KoreanScore > 0) ? kor.ToString("0.##", CultureInfo.InvariantCulture) : (total > 0 ? kor.ToString("0.##", CultureInfo.InvariantCulture) : ""),
+                        (math > 0 || s.MathScore > 0) ? math.ToString("0.##", CultureInfo.InvariantCulture) : (total > 0 ? math.ToString("0.##", CultureInfo.InvariantCulture) : ""),
+                        total > 0 ? total.ToString("0.##", CultureInfo.InvariantCulture) : "",
                         s.Rank > 0 ? s.Rank.ToString() : "",
                         s.AssignedClass ?? "",
                         s.Remarks ?? ""
@@ -979,9 +1637,9 @@ namespace SmartClassAssigner
                     else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
                     else if (rem.Contains("다문화")) remarkStyle = 5;
                     else if (rem.Contains("학습부진")) remarkStyle = 6;
-                    else if (rem.Contains("분리요청")) remarkStyle = 7;
+                    else if (rem.Contains("분리")) remarkStyle = 7;
                     else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (NameParser.IsTwinRemark(rem)) remarkStyle = 9;
+                    else if (NameParser.IsTwinRemark(rem) || NameParser.IsSameClassRemark(rem)) remarkStyle = 9;
 
                     for (int c = 0; c < vals.Length; c++)
                     {
@@ -1165,56 +1823,66 @@ namespace SmartClassAssigner
                 nameToIds[s.Name].Add(s.Id);
             }
 
-            // 쌍생아(쌍둥이, 쌍동이) 관계 그룹 식별 및 가나다순 선순위(Leader) 지정
-            List<List<StudentRecord>> twinGroups = new List<List<StudentRecord>>();
-            HashSet<string> processedTwinIds = new HashSet<string>();
+            // 쌍생아/다태아 및 같은반(동반) 요청 통합 그룹 식별
+            // (특수아동이 포함된 그룹은 특수아동 기준 반 우선, 그 외에는 가나다순 선순위 기준)
+            List<List<StudentRecord>> sameClassGroups = new List<List<StudentRecord>>();
+            List<bool> groupIsTwin = new List<bool>();
+            HashSet<string> processedGroupIds = new HashSet<string>();
+
+            Func<StudentRecord, List<string>> getAllSameLinks = (st) =>
+            {
+                List<string> links = new List<string>();
+                if (st.TwinNames != null) foreach (var n in st.TwinNames) if (!links.Contains(n)) links.Add(n);
+                if (st.SameClassNames != null) foreach (var n in st.SameClassNames) if (!links.Contains(n)) links.Add(n);
+                return links;
+            };
 
             foreach (var s in students)
             {
-                if (processedTwinIds.Contains(s.Id)) continue;
-                bool isTwinCandidate = (s.TwinNames != null && s.TwinNames.Count > 0);
-                if (!isTwinCandidate)
+                if (processedGroupIds.Contains(s.Id)) continue;
+                var sLinks = getAllSameLinks(s);
+                bool isGroupCandidate = sLinks.Count > 0;
+                if (!isGroupCandidate)
                 {
                     foreach (var other in students)
                     {
-                        if (other.Id != s.Id && other.TwinNames != null && other.TwinNames.Contains(s.Name))
+                        if (other.Id != s.Id && getAllSameLinks(other).Contains(s.Name))
                         {
-                            isTwinCandidate = true;
+                            isGroupCandidate = true;
                             break;
                         }
                     }
                 }
-                if (!isTwinCandidate) continue;
+                if (!isGroupCandidate) continue;
 
                 List<StudentRecord> group = new List<StudentRecord>();
                 Queue<StudentRecord> q = new Queue<StudentRecord>();
                 q.Enqueue(s);
-                processedTwinIds.Add(s.Id);
+                processedGroupIds.Add(s.Id);
+                bool hasTwin = false;
 
                 while (q.Count > 0)
                 {
                     var curr = q.Dequeue();
                     group.Add(curr);
+                    if ((curr.TwinNames != null && curr.TwinNames.Count > 0) || NameParser.IsTwinRemark(curr.Remarks)) hasTwin = true;
 
-                    if (curr.TwinNames != null)
+                    foreach (var targetName in getAllSameLinks(curr))
                     {
-                        foreach (var targetName in curr.TwinNames)
+                        foreach (var target in students)
                         {
-                            foreach (var target in students)
+                            if (!processedGroupIds.Contains(target.Id) && target.Name == targetName)
                             {
-                                if (!processedTwinIds.Contains(target.Id) && target.Name == targetName)
-                                {
-                                    processedTwinIds.Add(target.Id);
-                                    q.Enqueue(target);
-                                }
+                                processedGroupIds.Add(target.Id);
+                                q.Enqueue(target);
                             }
                         }
                     }
                     foreach (var other in students)
                     {
-                        if (!processedTwinIds.Contains(other.Id) && other.TwinNames != null && other.TwinNames.Contains(curr.Name))
+                        if (!processedGroupIds.Contains(other.Id) && getAllSameLinks(other).Contains(curr.Name))
                         {
-                            processedTwinIds.Add(other.Id);
+                            processedGroupIds.Add(other.Id);
                             q.Enqueue(other);
                         }
                     }
@@ -1222,14 +1890,14 @@ namespace SmartClassAssigner
 
                 if (group.Count > 1)
                 {
-                    // 특수아동이 포함된 쌍생아/다태아 그룹은 특수아동 반(우선 규칙)을 기준 반으로 고정, 그 외에는 가나다순 선순위 이름 기준
                     group.Sort((a, b) =>
                     {
                         int specCmp = b.IsSpecial.CompareTo(a.IsSpecial);
                         if (specCmp != 0) return specCmp;
                         return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
                     });
-                    twinGroups.Add(group);
+                    sameClassGroups.Add(group);
+                    groupIsTwin.Add(hasTwin);
                 }
             }
 
@@ -1274,7 +1942,7 @@ namespace SmartClassAssigner
                         }
                     }
 
-                    // [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아 규칙보다 우선)
+                    // [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아/동반 규칙보다 우선)
                     penalty += Math.Abs(specCount - targetSpec[ci]) * 5000000;
                     // 성비 균등
                     penalty += Math.Abs(mCount - fCount) * 1000;
@@ -1283,19 +1951,18 @@ namespace SmartClassAssigner
                     penalty += Math.Abs(weighted - avgWeighted) * 5000;
                 }
 
-                // 쌍생아(2인/3인) 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
-                // 1) 같은 쌍생아/다태아 그룹(2~3명)은 무조건 같은 반(기준 리더 반)으로 모임
-                foreach (var tg in twinGroups)
+                // 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙
+                foreach (var grp in sameClassGroups)
                 {
-                    var leader = tg[0];
+                    var leader = grp[0];
                     string leaderClass = null;
                     foreach (var cl in newClasses)
                     {
                         if (assignment[cl].Contains(leader.Id)) { leaderClass = cl; break; }
                     }
-                    for (int ti = 1; ti < tg.Count; ti++)
+                    for (int ti = 1; ti < grp.Count; ti++)
                     {
-                        var fol = tg[ti];
+                        var fol = grp[ti];
                         if (leaderClass != null && !assignment[leaderClass].Contains(fol.Id))
                         {
                             penalty += 3000000;
@@ -1303,25 +1970,27 @@ namespace SmartClassAssigner
                     }
                 }
 
-                // 2) 한 반에 쌍생아는 최대 한 그룹만 배정 (고루 분산; 같은 반 모으기보다 낮은 가중치)
+                // 쌍생아 반당 최대 1쌍 분산 규칙
                 foreach (var cl in newClasses)
                 {
                     int twinsInClass = 0;
-                    foreach (var tg in twinGroups)
+                    int sameReqInClass = 0;
+                    for (int gi = 0; gi < sameClassGroups.Count; gi++)
                     {
-                        foreach (var tm in tg)
+                        var grp = sameClassGroups[gi];
+                        bool present = false;
+                        foreach (var tm in grp)
                         {
-                            if (assignment[cl].Contains(tm.Id))
-                            {
-                                twinsInClass++;
-                                break;
-                            }
+                            if (assignment[cl].Contains(tm.Id)) { present = true; break; }
+                        }
+                        if (present)
+                        {
+                            if (groupIsTwin[gi]) twinsInClass++;
+                            else sameReqInClass++;
                         }
                     }
-                    if (twinsInClass > 1)
-                    {
-                        penalty += (twinsInClass - 1) * 1500000;
-                    }
+                    if (twinsInClass > 1) penalty += (twinsInClass - 1) * 1500000;
+                    if (sameReqInClass > 1) penalty += (sameReqInClass - 1) * 200000;
                 }
 
                 return penalty;
@@ -1357,7 +2026,6 @@ namespace SmartClassAssigner
                 }
                 if (id2 == null)
                 {
-                    // 동일 성별 교환 우선 (비특수 학생 우선)
                     List<string> sameGender = assignment[c2].FindAll(x => idMap[x].Gender == s1.Gender && idMap[x].IsSpecial == s1.IsSpecial);
                     if (sameGender.Count == 0) sameGender = assignment[c2].FindAll(x => idMap[x].Gender == s1.Gender);
                     id2 = sameGender.Count > 0 ? sameGender[rnd.Next(sameGender.Count)] : assignment[c2][rnd.Next(assignment[c2].Count)];
@@ -1386,10 +2054,10 @@ namespace SmartClassAssigner
                 temp *= cooling;
             }
 
-            HashSet<string> allTwinIds = new HashSet<string>();
-            foreach (var tg in twinGroups)
+            HashSet<string> allGroupIds = new HashSet<string>();
+            foreach (var grp in sameClassGroups)
             {
-                foreach (var tm in tg) allTwinIds.Add(tm.Id);
+                foreach (var tm in grp) allGroupIds.Add(tm.Id);
             }
 
             // 특수아동 마지막 반부터 역순 균등 배치 확정 강제
@@ -1402,7 +2070,6 @@ namespace SmartClassAssigner
                     int overIdx = -1;
                     int underIdx = -1;
 
-                    // 부족한 반은 가장 마지막 반(K-1)부터 역순으로 탐색
                     for (int i = K - 1; i >= 0; i--)
                     {
                         int sc = 0;
@@ -1410,7 +2077,6 @@ namespace SmartClassAssigner
                         if (sc < targetSpec[i]) { underIdx = i; break; }
                     }
 
-                    // 초과한 반 탐색
                     for (int i = 0; i < K; i++)
                     {
                         int sc = 0;
@@ -1423,11 +2089,10 @@ namespace SmartClassAssigner
                     string cOver = newClasses[overIdx];
                     string cUnder = newClasses[underIdx];
 
-                    // 초과 반에서 이동할 특수아동 선택 (비쌍생아 우선)
                     string moveSpecId = null;
                     foreach (var sid in assignment[cOver])
                     {
-                        if (idMap[sid].IsSpecial && !allTwinIds.Contains(sid)) { moveSpecId = sid; break; }
+                        if (idMap[sid].IsSpecial && !allGroupIds.Contains(sid)) { moveSpecId = sid; break; }
                     }
                     if (moveSpecId == null)
                     {
@@ -1448,7 +2113,7 @@ namespace SmartClassAssigner
                         if (cand.IsSpecial) continue;
 
                         double cost = Math.Abs(cand.Score - specStd.Score);
-                        if (allTwinIds.Contains(sid)) cost += 1000000;
+                        if (allGroupIds.Contains(sid)) cost += 1000000;
                         if (cand.Gender != specStd.Gender) cost += 50000;
                         if (cost < bestScore)
                         {
@@ -1468,10 +2133,10 @@ namespace SmartClassAssigner
 
             enforceSpecialRules();
 
-            // 쌍생아(2인/3인) 배정 규칙 확정 강제 (특수아동 우선 보호)
-            Action enforceTwinRules = () =>
+            // 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙 확정 강제 (특수아동 우선 보호)
+            Action enforceSameClassRules = () =>
             {
-                if (twinGroups.Count == 0) return;
+                if (sameClassGroups.Count == 0) return;
 
                 Func<string, string> getClassOf = (sid) =>
                 {
@@ -1482,41 +2147,44 @@ namespace SmartClassAssigner
                     return null;
                 };
 
-                // 1단계: 특수아동 포함 쌍생아 그룹을 먼저 등록하여 특수아동 반은 고정하고, 일반 쌍생아 그룹만 빈 반으로 분산
-                List<List<StudentRecord>> orderedGroups = new List<List<StudentRecord>>(twinGroups);
-                orderedGroups.Sort((a, b) =>
+                // 1단계: 특수아동 포함 그룹 우선 등록 -> 쌍생아 그룹 분산 -> 일반 같은반 요청 그룹
+                List<int> orderIdx = new List<int>();
+                for (int gi = 0; gi < sameClassGroups.Count; gi++) orderIdx.Add(gi);
+                orderIdx.Sort((a, b) =>
                 {
                     bool aSpec = false, bSpec = false;
-                    foreach (var tm in a) if (tm.IsSpecial) { aSpec = true; break; }
-                    foreach (var tm in b) if (tm.IsSpecial) { bSpec = true; break; }
-                    return bSpec.CompareTo(aSpec);
+                    foreach (var tm in sameClassGroups[a]) if (tm.IsSpecial) { aSpec = true; break; }
+                    foreach (var tm in sameClassGroups[b]) if (tm.IsSpecial) { bSpec = true; break; }
+                    int sCmp = bSpec.CompareTo(aSpec);
+                    if (sCmp != 0) return sCmp;
+                    return groupIsTwin[b].CompareTo(groupIsTwin[a]);
                 });
 
-                HashSet<string> usedLeaderClasses = new HashSet<string>();
-                for (int gi = 0; gi < orderedGroups.Count; gi++)
+                HashSet<string> usedTwinClasses = new HashSet<string>();
+                foreach (int gi in orderIdx)
                 {
-                    var tg = orderedGroups[gi];
+                    if (!groupIsTwin[gi]) continue;
+                    var tg = sameClassGroups[gi];
                     var leader = tg[0];
                     string curClass = getClassOf(leader.Id);
                     bool groupHasSpecial = false;
                     foreach (var tm in tg) if (tm.IsSpecial) { groupHasSpecial = true; break; }
 
-                    // 특수아동이 리더인 경우 특수아동 역순 배치 반을 최우선으로 유지
-                    if (!leader.IsSpecial && usedLeaderClasses.Contains(curClass) && usedLeaderClasses.Count < K)
+                    if (!leader.IsSpecial && usedTwinClasses.Contains(curClass) && usedTwinClasses.Count < K)
                     {
                         string freeClass = null;
                         if (groupHasSpecial)
                         {
                             for (int ci = K - 1; ci >= 0; ci--)
                             {
-                                if (!usedLeaderClasses.Contains(newClasses[ci])) { freeClass = newClasses[ci]; break; }
+                                if (!usedTwinClasses.Contains(newClasses[ci])) { freeClass = newClasses[ci]; break; }
                             }
                         }
                         else
                         {
                             foreach (var cl in newClasses)
                             {
-                                if (!usedLeaderClasses.Contains(cl)) { freeClass = cl; break; }
+                                if (!usedTwinClasses.Contains(cl)) { freeClass = cl; break; }
                             }
                         }
 
@@ -1526,7 +2194,7 @@ namespace SmartClassAssigner
                             double bestDiff = double.MaxValue;
                             foreach (var sid in assignment[freeClass])
                             {
-                                if (allTwinIds.Contains(sid)) continue;
+                                if (allGroupIds.Contains(sid)) continue;
                                 var cand = idMap[sid];
                                 if (cand.IsSpecial) continue;
                                 double cost = Math.Abs(cand.Score - leader.Score) + (cand.Gender == leader.Gender ? 0 : 500000);
@@ -1547,19 +2215,20 @@ namespace SmartClassAssigner
                             }
                         }
                     }
-                    usedLeaderClasses.Add(curClass);
+                    usedTwinClasses.Add(curClass);
                 }
 
-                // 2단계: 각 쌍생아/세쌍둥이(2~3명)의 모든 형제자매를 기준 리더 반으로 무조건 모이게 이동
-                foreach (var tg in orderedGroups)
+                // 2단계: 같은반/동반/쌍생아/세쌍둥이 그룹의 모든 구성원을 기준 리더 반으로 무조건 모이게 이동
+                foreach (int gi in orderIdx)
                 {
-                    var leader = tg[0];
+                    var grp = sameClassGroups[gi];
+                    var leader = grp[0];
                     string leaderClass = getClassOf(leader.Id);
                     if (leaderClass == null) continue;
 
-                    for (int ti = 1; ti < tg.Count; ti++)
+                    for (int ti = 1; ti < grp.Count; ti++)
                     {
-                        var follower = tg[ti];
+                        var follower = grp[ti];
                         string folClass = getClassOf(follower.Id);
                         if (folClass == leaderClass) continue;
 
@@ -1567,9 +2236,8 @@ namespace SmartClassAssigner
                         double bestDiff = double.MaxValue;
                         foreach (var sid in assignment[leaderClass])
                         {
-                            if (allTwinIds.Contains(sid)) continue;
+                            if (allGroupIds.Contains(sid)) continue;
                             var cand = idMap[sid];
-                            // 특수아동 역순 배치 보호: 비특수 쌍생아 이동 시 특수아동은 절대 맞교환하지 않음
                             if (!follower.IsSpecial && cand.IsSpecial) continue;
 
                             bool hasSepConflict = false;
@@ -1602,7 +2270,6 @@ namespace SmartClassAssigner
                         }
                         else if (!follower.IsSpecial)
                         {
-                            // 맞교환 대상이 전혀 없을 때도 비특수 쌍생아는 기준 반으로 무조건 이동 보장
                             assignment[folClass].Remove(follower.Id);
                             assignment[leaderClass].Add(follower.Id);
                         }
@@ -1610,9 +2277,107 @@ namespace SmartClassAssigner
                 }
             };
 
-            enforceTwinRules();
+            enforceSameClassRules();
             // 특수아동 관련 규칙 최우선 보장 재검증
             enforceSpecialRules();
+
+            // 잔여 분리요청 충돌 해소 (특수아동 및 같은반/쌍생아 그룹은 건드리지 않음)
+            for (int pass = 0; pass < 3 && K >= 2; pass++)
+            {
+                bool improved = false;
+                foreach (var cA in newClasses)
+                {
+                    List<string> idsA = new List<string>(assignment[cA]);
+                    foreach (var sidA in idsA)
+                    {
+                        if (!assignment[cA].Contains(sidA)) continue;
+                        var stdA = idMap[sidA];
+                        bool hasConflict = false;
+                        foreach (var targetName in stdA.SeparateFromNames)
+                        {
+                            if (nameToIds.ContainsKey(targetName))
+                            {
+                                foreach (var tid in nameToIds[targetName])
+                                {
+                                    if (tid != sidA && assignment[cA].Contains(tid)) { hasConflict = true; break; }
+                                }
+                            }
+                            if (hasConflict) break;
+                        }
+                        if (!hasConflict || stdA.IsSpecial || allGroupIds.Contains(sidA)) continue;
+
+                        string bestClassB = null;
+                        string bestCandB = null;
+                        double bestSwapCost = double.MaxValue;
+
+                        foreach (var cB in newClasses)
+                        {
+                            if (cB == cA) continue;
+                            bool wouldConflictA = false;
+                            foreach (var targetName in stdA.SeparateFromNames)
+                            {
+                                if (nameToIds.ContainsKey(targetName))
+                                {
+                                    foreach (var tid in nameToIds[targetName]) if (assignment[cB].Contains(tid)) { wouldConflictA = true; break; }
+                                }
+                                if (wouldConflictA) break;
+                            }
+                            if (!wouldConflictA)
+                            {
+                                foreach (var otherId in assignment[cB])
+                                {
+                                    var oStd = idMap[otherId];
+                                    if (oStd.SeparateFromNames.Contains(stdA.Name)) { wouldConflictA = true; break; }
+                                }
+                            }
+                            if (wouldConflictA) continue;
+
+                            foreach (var sidB in assignment[cB])
+                            {
+                                var stdB = idMap[sidB];
+                                if (stdB.IsSpecial || allGroupIds.Contains(sidB)) continue;
+                                if (stdB.Gender != stdA.Gender) continue;
+
+                                bool conflictBInA = false;
+                                foreach (var targetName in stdB.SeparateFromNames)
+                                {
+                                    if (nameToIds.ContainsKey(targetName))
+                                    {
+                                        foreach (var tid in nameToIds[targetName]) if (tid != sidB && assignment[cA].Contains(tid)) { conflictBInA = true; break; }
+                                    }
+                                    if (conflictBInA) break;
+                                }
+                                if (!conflictBInA)
+                                {
+                                    foreach (var otherId in assignment[cA])
+                                    {
+                                        if (otherId != sidA && idMap[otherId].SeparateFromNames.Contains(stdB.Name)) { conflictBInA = true; break; }
+                                    }
+                                }
+                                if (conflictBInA) continue;
+
+                                double cost = Math.Abs(stdA.Score - stdB.Score);
+                                if (cost < bestSwapCost)
+                                {
+                                    bestSwapCost = cost;
+                                    bestClassB = cB;
+                                    bestCandB = sidB;
+                                }
+                            }
+                        }
+
+                        if (bestClassB != null && bestCandB != null)
+                        {
+                            assignment[cA].Remove(sidA);
+                            assignment[bestClassB].Remove(bestCandB);
+                            assignment[cA].Add(bestCandB);
+                            assignment[bestClassB].Add(sidA);
+                            improved = true;
+                        }
+                    }
+                }
+                if (!improved) break;
+            }
 
             // 3. 번호 부여
             var finalResult = new Dictionary<string, List<StudentRecord>>();
@@ -2593,7 +3358,7 @@ namespace SmartClassAssigner
             };
             btnSelectFile.Click += (s, e) =>
             {
-                OpenFileDialog ofd = new OpenFileDialog { Filter = "Excel Files (*.xlsx;*.xls)|*.xlsx;*.xls|CSV Files (*.csv)|*.csv" };
+                OpenFileDialog ofd = new OpenFileDialog { Filter = "Excel & CSV Files (*.xlsx;*.xls;*.xlsm;*.csv)|*.xlsx;*.xls;*.xlsm;*.csv|All Files (*.*)|*.*" };
                 if (ofd.ShowDialog() == DialogResult.OK) LoadExcel(ofd.FileName);
             };
 
@@ -3168,13 +3933,33 @@ namespace SmartClassAssigner
                         Graphics g = e.Graphics;
                         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-                        string[] tokens = text.Split(new char[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                        // 괄호 안의 쉼표는 유지하고 괄호 바깥의 쉼표/세미콜론으로만 뱃지 분리
+                        List<string> tokens = new List<string>();
+                        StringBuilder tokSb = new StringBuilder();
+                        int parenDepth = 0;
+                        foreach (char ch in text)
+                        {
+                            if (ch == '(' || ch == '[') parenDepth++;
+                            else if ((ch == ')' || ch == ']') && parenDepth > 0) parenDepth--;
+                            if (parenDepth == 0 && (ch == ',' || ch == ';'))
+                            {
+                                string part = tokSb.ToString().Trim();
+                                if (!string.IsNullOrEmpty(part)) tokens.Add(part);
+                                tokSb.Length = 0;
+                            }
+                            else tokSb.Append(ch);
+                        }
+                        if (tokSb.Length > 0)
+                        {
+                            string lastPart = tokSb.ToString().Trim();
+                            if (!string.IsNullOrEmpty(lastPart)) tokens.Add(lastPart);
+                        }
+
                         int currentX = e.CellBounds.X + 10;
                         int badgeY = e.CellBounds.Y + (e.CellBounds.Height - 28) / 2;
 
-                        foreach (var tok in tokens)
+                        foreach (var tag in tokens)
                         {
-                            string tag = tok.Trim();
                             if (string.IsNullOrEmpty(tag)) continue;
 
                             Color pillBg = Color.FromArgb(241, 245, 249);
@@ -3185,9 +3970,9 @@ namespace SmartClassAssigner
                             else if (NameParser.IsSpecialStudent(tag)) { pillBg = Color.FromArgb(191, 219, 254); pillFg = Color.FromArgb(30, 64, 175); pillBorder = Color.FromArgb(147, 197, 253); }
                             else if (tag.Contains("다문화")) { pillBg = Color.FromArgb(254, 240, 138); pillFg = Color.FromArgb(133, 77, 14); pillBorder = Color.FromArgb(253, 224, 71); }
                             else if (tag.Contains("학습부진")) { pillBg = Color.FromArgb(254, 215, 170); pillFg = Color.FromArgb(154, 52, 18); pillBorder = Color.FromArgb(253, 186, 116); }
-                            else if (tag.Contains("분리요청")) { pillBg = Color.FromArgb(233, 213, 255); pillFg = Color.FromArgb(107, 33, 168); pillBorder = Color.FromArgb(216, 180, 254); }
+                            else if (tag.Contains("분리")) { pillBg = Color.FromArgb(233, 213, 255); pillFg = Color.FromArgb(107, 33, 168); pillBorder = Color.FromArgb(216, 180, 254); }
                             else if (tag.Contains("운동부")) { pillBg = Color.FromArgb(187, 247, 208); pillFg = Color.FromArgb(22, 101, 52); pillBorder = Color.FromArgb(134, 239, 172); }
-                            else if (NameParser.IsTwinRemark(tag)) { pillBg = Color.FromArgb(204, 251, 241); pillFg = Color.FromArgb(15, 118, 110); pillBorder = Color.FromArgb(153, 246, 228); }
+                            else if (NameParser.IsTwinRemark(tag) || NameParser.IsSameClassRemark(tag)) { pillBg = Color.FromArgb(204, 251, 241); pillFg = Color.FromArgb(15, 118, 110); pillBorder = Color.FromArgb(153, 246, 228); }
 
                             using (Font bf = AppFont.Get(11f, FontStyle.Bold))
                             {

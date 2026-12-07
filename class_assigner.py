@@ -43,7 +43,7 @@ REMARK_COLORS = {
 SPECIAL_KEYWORDS = (
     '특수', '도움반', '도움실', '도움학급', '도움아동', '도움학생',
     '통합반', '통합학급', '통합아동', '통합학생', '통합교육', '통합지원', '통합대상',
-    '특수학', '특교', '특아', '장애', '자폐', '발달지연', '경계선지능'
+    '특수학', '특교', '특아', '장애', '자폐', '발달지연', '경계선지능', '경계성지능'
 )
 
 def is_special_student(remark_text):
@@ -79,20 +79,38 @@ def parse_korean_name(full_name):
         return clean[0], clean[1:]
     return '', clean
 
-def parse_separation_requests(remark_text):
+def _extract_target_names(remark_text, keywords, allow_space_after_kw=True):
     if not remark_text:
         return []
     names = []
-    patterns = [
-        r'분리요청\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?',
-        r'분리\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?'
-    ]
-    for pat in patterns:
-        for match in re.finditer(pat, str(remark_text)):
-            name = match.group(1).strip()
-            if name and name not in names:
-                names.append(name)
+    kw_alt = '|'.join(keywords)
+    paren_pat = rf'(?:{kw_alt})\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]'
+    for match in re.finditer(paren_pat, str(remark_text)):
+        inner = match.group(1)
+        for raw_seg in re.split(r'[,/·&\+;]+', inner):
+            seg = raw_seg.strip()
+            if not seg:
+                continue
+            if ' ' in seg and re.match(r'^[가-힣\s]+$', seg):
+                for sub in seg.split():
+                    tok = sub.strip()
+                    if 2 <= len(tok) <= 15 and tok not in names:
+                        names.append(tok)
+            elif re.match(r'^[가-힣a-zA-Z\s]{2,30}$', seg) and seg not in names:
+                names.append(seg)
+
+    sep_pat = r'(?:[\:\-]\s*|\s+)' if allow_space_after_kw else r'\s*[\:\-]\s*'
+    plain_pat = rf'(?:{kw_alt})\s*{sep_pat}([가-힣a-zA-Z]{{2,10}})'
+    for match in re.finditer(plain_pat, str(remark_text)):
+        name = match.group(1).strip()
+        if name and name not in ('요청', '배정', '대상') and name not in names:
+            names.append(name)
     return names
+
+SEPARATION_KEYWORDS = ('분리요청', '분리 요청', '분리배정', '분리 배정', '분리')
+
+def parse_separation_requests(remark_text):
+    return _extract_target_names(remark_text, SEPARATION_KEYWORDS, True)
 
 TWIN_KEYWORDS = (
     '세쌍둥이', '세쌍동이', '쌍생아', '쌍둥이', '쌍동이',
@@ -106,25 +124,23 @@ def is_twin_remark(remark_text):
     return any(kw in text for kw in TWIN_KEYWORDS)
 
 def parse_twin_requests(remark_text):
+    return _extract_target_names(remark_text, TWIN_KEYWORDS, True)
+
+SAME_CLASS_KEYWORDS = (
+    '같은반요청', '같은반 요청', '같은 반 요청', '같은반배정', '같은반 배정', '같은 반 배정',
+    '동반요청', '동반 요청', '동반배정', '동반 배정',
+    '함께배정', '함께 배정', '같이배정', '같이 배정',
+    '합반요청', '합반 요청', '합반', '같은반', '같은 반', '동반'
+)
+
+def is_same_class_remark(remark_text):
     if not remark_text:
-        return []
-    names = []
-    kw_alt = '|'.join(TWIN_KEYWORDS)
-    # 1. 괄호 안에 적힌 1~2명 이상 이름 파싱
-    paren_pat = rf'(?:{kw_alt})\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]'
-    for match in re.finditer(paren_pat, str(remark_text)):
-        inner = match.group(1)
-        for raw_tok in re.split(r'[,/·&\+\s]+', inner):
-            tok = raw_tok.strip()
-            if re.match(r'^[가-힣a-zA-Z]{2,10}$', tok) and tok not in names:
-                names.append(tok)
-    # 2. 괄호 없는 형식 보조 파싱
-    plain_pat = rf'(?:{kw_alt})\s*(?:[\:\-]\s*|\s+)([가-힣a-zA-Z]{{2,10}})'
-    for match in re.finditer(plain_pat, str(remark_text)):
-        name = match.group(1).strip()
-        if name and name not in names:
-            names.append(name)
-    return names
+        return False
+    text = str(remark_text)
+    return any(kw in text for kw in SAME_CLASS_KEYWORDS)
+
+def parse_same_class_requests(remark_text):
+    return _extract_target_names(remark_text, SAME_CLASS_KEYWORDS, False)
 
 def parse_remark_tags(remark_text):
     if not remark_text:
@@ -135,11 +151,11 @@ def parse_remark_tags(remark_text):
     for kw in keywords:
         if kw in text and kw not in tags:
             tags.append(kw)
-    # 쉼표 구분 단어 추출 (분리 및 쌍생아 제외)
+    # 쉼표 구분 단어 추출 (분리 및 쌍생아/같은반 제외)
     tokens = re.split(r'[,/;\s]+', text)
     for token in tokens:
         t = token.strip()
-        if t and not t.startswith('분리') and not is_twin_remark(t) and len(t) >= 2 and t not in tags:
+        if t and not t.startswith('분리') and not is_twin_remark(t) and not is_same_class_remark(t) and len(t) >= 2 and t not in tags:
             tags.append(t)
     return tags
 
@@ -148,77 +164,136 @@ def parse_remark_tags(remark_text):
 # -------------------------------------------------------------
 class SimpleExcel:
     @staticmethod
-    def read_xlsx(file_path):
-        """openpyxl 없이 표준 zipfile/xml로 모든 시트 데이터 읽기"""
-        sheets_data = {}
-        with zipfile.ZipFile(file_path, 'r') as z:
-            # 1. sharedStrings.xml 파싱
-            shared_strings = []
-            if 'xl/sharedStrings.xml' in z.namelist():
-                tree = ET.fromstring(z.read('xl/sharedStrings.xml'))
-                for si in tree.findall('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si'):
-                    t_elem = si.find('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t')
-                    if t_elem is not None and t_elem.text is not None:
-                        shared_strings.append(t_elem.text)
-                    else:
-                        text_parts = [t.text for t in si.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t') if t.text]
-                        shared_strings.append(''.join(text_parts))
-
-            # 2. workbook.xml에서 시트 목록 및 r:id 추출
-            wb_tree = ET.fromstring(z.read('xl/workbook.xml'))
-            rels_tree = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
-            
-            rel_map = {}
-            for rel in rels_tree.findall('{http://schemas.openxmlformats.org/package/2006/relationships}Relationship'):
-                rel_map[rel.attrib['Id']] = rel.attrib['Target']
-
-            sheet_elements = wb_tree.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet')
-            for s_elem in sheet_elements:
-                sheet_name = s_elem.attrib['name']
-                r_id = s_elem.attrib.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
-                target = rel_map.get(r_id, '')
-                sheet_path = 'xl/' + target if not target.startswith('xl/') else target
-
-                if sheet_path in z.namelist():
-                    sheet_tree = ET.fromstring(z.read(sheet_path))
-                    rows = []
-                    for row_elem in sheet_tree.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row'):
-                        row_cells = {}
-                        max_col = 0
-                        for c_elem in row_elem.findall('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c'):
-                            cell_ref = c_elem.attrib.get('r', '')
-                            # 열 알파벳 파싱
-                            col_letters = ''.join([c for c in cell_ref if c.isalpha()])
-                            col_idx = 0
-                            for char in col_letters:
-                                col_idx = col_idx * 26 + (ord(char.upper()) - ord('A') + 1)
-                            col_idx -= 1
-                            if col_idx > max_col:
-                                max_col = col_idx
-
-                            cell_type = c_elem.attrib.get('t', '')
-                            is_elem = c_elem.find('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}is')
-                            if is_elem is not None:
-                                t_parts = [t.text for t in is_elem.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t') if t.text]
-                                val = ''.join(t_parts)
-                            else:
-                                v_elem = c_elem.find('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v')
-                                val = v_elem.text if v_elem is not None and v_elem.text is not None else ''
-
-                                if cell_type == 's' and val.isdigit():
-                                    s_idx = int(val)
-                                    if s_idx < len(shared_strings):
-                                        val = shared_strings[s_idx]
-                            row_cells[col_idx] = val
-
-                        row_list = [row_cells.get(i, '') for i in range(max_col + 1)] if row_cells else []
-                        if any(cell != '' for cell in row_list):
-                            rows.append(row_list)
-                    sheets_data[sheet_name] = rows
-
-        return sheets_data
+    def _local_name(tag):
+        return tag.split('}', 1)[-1] if '}' in tag else tag
 
     @staticmethod
+    def _collect_text_skip_ruby(elem):
+        ln = SimpleExcel._local_name(elem.tag)
+        if ln == 'rPh':
+            return ''
+        parts = []
+        if ln == 't' and elem.text:
+            parts.append(elem.text)
+        for child in elem:
+            parts.append(SimpleExcel._collect_text_skip_ruby(child))
+        return ''.join(parts)
+
+    @staticmethod
+    def read_xlsx(file_path):
+        """openpyxl 없이 표준 zipfile/xml 및 CSV로 모든 시트 데이터 읽기"""
+        with open(file_path, 'rb') as f:
+            raw = f.read()
+
+        if len(raw) >= 4 and raw[:2] == b'PK':
+            sheets_data = {}
+            with zipfile.ZipFile(file_path, 'r') as z:
+                name_map = {n.replace('\\', '/').lstrip('/').lower(): n for n in z.namelist()}
+
+                def find_entry(p):
+                    return name_map.get(p.replace('\\', '/').lstrip('./').lower())
+
+                shared_strings = []
+                sst_name = find_entry('xl/sharedStrings.xml')
+                if sst_name:
+                    tree = ET.fromstring(z.read(sst_name))
+                    for elem in tree.iter():
+                        if SimpleExcel._local_name(elem.tag) == 'si':
+                            shared_strings.append(SimpleExcel._collect_text_skip_ruby(elem))
+
+                wb_name = find_entry('xl/workbook.xml')
+                rels_name = find_entry('xl/_rels/workbook.xml.rels')
+                rel_map = {}
+                if rels_name:
+                    rels_tree = ET.fromstring(z.read(rels_name))
+                    for rel in rels_tree.iter():
+                        if SimpleExcel._local_name(rel.tag) == 'Relationship':
+                            rid = rel.attrib.get('Id', '')
+                            tgt = rel.attrib.get('Target', '').replace('\\', '/').lstrip('/')
+                            while tgt.startswith('./'):
+                                tgt = tgt[2:]
+                            if tgt and not tgt.lower().startswith('xl/'):
+                                tgt = 'xl/' + tgt
+                            rel_map[rid] = tgt
+
+                if wb_name:
+                    wb_tree = ET.fromstring(z.read(wb_name))
+                    for s_elem in wb_tree.iter():
+                        if SimpleExcel._local_name(s_elem.tag) != 'sheet':
+                            continue
+                        sheet_name = s_elem.attrib.get('name', '1반')
+                        r_id = next((v for k, v in s_elem.attrib.items() if k.split('}')[-1] == 'id'), '')
+                        sheet_path = find_entry(rel_map.get(r_id, ''))
+                        if not sheet_path:
+                            continue
+                        sheet_tree = ET.fromstring(z.read(sheet_path))
+                        rows = []
+                        for row_elem in sheet_tree.iter():
+                            if SimpleExcel._local_name(row_elem.tag) != 'row':
+                                continue
+                            row_cells = {}
+                            seq_col = 0
+                            max_col = -1
+                            for c_elem in row_elem:
+                                if SimpleExcel._local_name(c_elem.tag) != 'c':
+                                    continue
+                                cell_ref = c_elem.attrib.get('r', '')
+                                col_letters = ''.join(ch for ch in cell_ref if ch.isalpha())
+                                if col_letters:
+                                    col_idx = 0
+                                    for ch in col_letters:
+                                        col_idx = col_idx * 26 + (ord(ch.upper()) - ord('A') + 1)
+                                    col_idx -= 1
+                                else:
+                                    col_idx = seq_col
+                                seq_col = col_idx + 1
+                                if col_idx > max_col:
+                                    max_col = col_idx
+
+                                cell_type = c_elem.attrib.get('t', '')
+                                is_elem = next((ch for ch in c_elem if SimpleExcel._local_name(ch.tag) == 'is'), None)
+                                if is_elem is not None:
+                                    val = SimpleExcel._collect_text_skip_ruby(is_elem)
+                                else:
+                                    v_elem = next((ch for ch in c_elem if SimpleExcel._local_name(ch.tag) == 'v'), None)
+                                    val = v_elem.text if (v_elem is not None and v_elem.text is not None) else ''
+                                    if cell_type == 's' and val.isdigit():
+                                        s_idx = int(val)
+                                        if s_idx < len(shared_strings):
+                                            val = shared_strings[s_idx]
+                                row_cells[col_idx] = val
+                            if row_cells:
+                                row_list = [row_cells.get(i, '') for i in range(max_col + 1)]
+                                if any(str(cell).strip() != '' for cell in row_list):
+                                    rows.append(row_list)
+                        if rows:
+                            sheets_data[sheet_name] = rows
+            return sheets_data
+
+        # CSV Fallback (UTF-8 / CP949 자동 판별 + 다중 블록)
+        import csv, io
+        text = None
+        for enc in ('utf-8-sig', 'utf-8', 'cp949'):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw.decode('utf-8', errors='replace')
+        blocks = []
+        cur = []
+        for row in csv.reader(io.StringIO(text)):
+            if not any(c.strip() for c in row):
+                continue
+            if cur and any(c.replace(' ', '') in ('이름', '성명', '학생명') for c in row):
+                blocks.append(cur)
+                cur = []
+            cur.append(row)
+        if cur:
+            blocks.append(cur)
+        return {f"{i + 1}반": blk for i, blk in enumerate(blocks)}
+
     @staticmethod
     def write_styled_xlsx(file_path, sheets_records, is_template=False):
         """특이사항 배경색이 포함된 .xlsx 파일 생성"""
@@ -388,6 +463,7 @@ class ClassOptimizer:
             s['tags'] = parse_remark_tags(s.get('remarks', ''))
             s['separateFrom'] = parse_separation_requests(s.get('remarks', ''))
             s['twinNames'] = parse_twin_requests(s.get('remarks', ''))
+            s['sameClassNames'] = parse_same_class_requests(s.get('remarks', ''))
             s['isSpecial'] = bool(s.get('isSpecial')) or is_special_student(s.get('remarks', ''))
 
         self.name_to_ids = defaultdict(list)
@@ -476,40 +552,54 @@ class ClassOptimizer:
         # 2. 제약 조건 최적화 (Simulated Annealing)
         id_to_student = {s['id']: s for s in self.students}
 
-        # 쌍생아 관계 그룹 식별 및 가나다순 선순위(Leader) 지정
-        twin_groups = []
-        processed_twin_ids = set()
+        # 쌍생아/다태아 및 같은반(동반) 요청 통합 그룹 식별
+        same_class_groups = []
+        group_is_twin = []
+        processed_group_ids = set()
+
+        def _same_links(st):
+            seen = []
+            for n in (st.get('twinNames', []) + st.get('sameClassNames', [])):
+                if n not in seen:
+                    seen.append(n)
+            return seen
+
         for s in self.students:
-            if s['id'] in processed_twin_ids:
+            if s['id'] in processed_group_ids:
                 continue
-            is_twin = bool(s.get('twinNames'))
-            if not is_twin:
+            s_links = _same_links(s)
+            is_grp = bool(s_links)
+            if not is_grp:
                 for other in self.students:
-                    if other['id'] != s['id'] and s.get('name') in other.get('twinNames', []):
-                        is_twin = True
+                    if other['id'] != s['id'] and s.get('name') in _same_links(other):
+                        is_grp = True
                         break
-            if not is_twin:
+            if not is_grp:
                 continue
 
             group = []
             queue = [s]
-            processed_twin_ids.add(s['id'])
+            processed_group_ids.add(s['id'])
+            has_twin = False
             while queue:
                 curr = queue.pop(0)
                 group.append(curr)
-                for target_name in curr.get('twinNames', []):
+                if curr.get('twinNames') or is_twin_remark(curr.get('remarks', '')):
+                    has_twin = True
+                for target_name in _same_links(curr):
                     for target in self.students:
-                        if target['id'] not in processed_twin_ids and target.get('name') == target_name:
-                            processed_twin_ids.add(target['id'])
+                        if target['id'] not in processed_group_ids and target.get('name') == target_name:
+                            processed_group_ids.add(target['id'])
                             queue.append(target)
                 for other in self.students:
-                    if other['id'] not in processed_twin_ids and curr.get('name') in other.get('twinNames', []):
-                        processed_twin_ids.add(other['id'])
+                    if other['id'] not in processed_group_ids and curr.get('name') in _same_links(other):
+                        processed_group_ids.add(other['id'])
                         queue.append(other)
 
             if len(group) > 1:
                 group.sort(key=lambda x: (0 if x['isSpecial'] else 1, x['name']))
-                twin_groups.append(group)
+                same_class_groups.append(group)
+                group_is_twin.append(has_twin)
 
         avg_weighted = (len(self.students) + total_special) / self.K if self.K else 0
 
@@ -532,7 +622,7 @@ class ClassOptimizer:
                             if tid in assignment[c] and tid != s['id']:
                                 total_penalty += 1000000
 
-                # [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아 규칙보다 우선)
+                # [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아/동반 규칙보다 우선)
                 special_count = sum(1 for s in stds if s['isSpecial'])
                 total_penalty += abs(special_count - target_spec[ci]) * 5000000
 
@@ -545,25 +635,31 @@ class ClassOptimizer:
                 weighted_count = len(stds) + special_count
                 total_penalty += abs(weighted_count - avg_weighted) * 5000
 
-            # 쌍생아(2인/3인) 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
-            for tg in twin_groups:
-                leader = tg[0]
+            # 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙
+            for grp in same_class_groups:
+                leader = grp[0]
                 leader_class = None
                 for cl in self.new_classes:
                     if leader['id'] in assignment[cl]:
                         leader_class = cl
                         break
-                for fol in tg[1:]:
+                for fol in grp[1:]:
                     if leader_class and fol['id'] not in assignment[leader_class]:
                         total_penalty += 3000000
 
             for cl in self.new_classes:
                 twins_in_class = 0
-                for tg in twin_groups:
-                    if any(tm['id'] in assignment[cl] for tm in tg):
-                        twins_in_class += 1
+                same_req_in_class = 0
+                for gi, grp in enumerate(same_class_groups):
+                    if any(tm['id'] in assignment[cl] for tm in grp):
+                        if group_is_twin[gi]:
+                            twins_in_class += 1
+                        else:
+                            same_req_in_class += 1
                 if twins_in_class > 1:
                     total_penalty += (twins_in_class - 1) * 1500000
+                if same_req_in_class > 1:
+                    total_penalty += (same_req_in_class - 1) * 200000
 
             return total_penalty
 
@@ -616,7 +712,7 @@ class ClassOptimizer:
 
             temp *= cooling_rate
 
-        all_twin_ids = {tm['id'] for tg in twin_groups for tm in tg}
+        all_group_ids = {tm['id'] for grp in same_class_groups for tm in grp}
 
         # 특수아동 마지막 반부터 역순 균등 배치 확정 강제 함수
         def enforce_special_rules():
@@ -635,7 +731,7 @@ class ClassOptimizer:
                     break
                 c_over = self.new_classes[over_idx]
                 c_under = self.new_classes[under_idx]
-                spec_cands = [sid for sid in assignment[c_over] if id_to_student[sid]['isSpecial'] and sid not in all_twin_ids]
+                spec_cands = [sid for sid in assignment[c_over] if id_to_student[sid]['isSpecial'] and sid not in all_group_ids]
                 if not spec_cands:
                     spec_cands = [sid for sid in assignment[c_over] if id_to_student[sid]['isSpecial']]
                 if not spec_cands:
@@ -646,7 +742,7 @@ class ClassOptimizer:
                 if not reg_cands:
                     break
                 reg_cands.sort(key=lambda sid: (
-                    1 if sid in all_twin_ids else 0,
+                    1 if sid in all_group_ids else 0,
                     1 if id_to_student[sid]['gender'] != spec_std['gender'] else 0,
                     abs(id_to_student[sid].get('score', 0) - spec_std.get('score', 0))
                 ))
@@ -658,33 +754,36 @@ class ClassOptimizer:
 
         enforce_special_rules()
 
-        # 쌍생아(2인/3인) 배정 규칙 확정 강제 (특수아동 우선 보호)
-        if twin_groups:
+        # 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙 확정 강제 (특수아동 우선 보호)
+        if same_class_groups:
             def get_class_of(sid):
                 for cl in self.new_classes:
                     if sid in assignment[cl]:
                         return cl
                 return None
 
-            ordered_groups = sorted(
-                twin_groups,
-                key=lambda grp: 0 if any(tm['isSpecial'] for tm in grp) else 1
+            order_idx = sorted(
+                range(len(same_class_groups)),
+                key=lambda gi: (0 if any(tm['isSpecial'] for tm in same_class_groups[gi]) else 1, 0 if group_is_twin[gi] else 1)
             )
 
-            # 1단계: 특수아동 포함 그룹을 먼저 등록하여 특수아동 역순 배치 보호
-            used_leader_classes = set()
-            for tg in ordered_groups:
+            # 1단계: 쌍생아 그룹 분산 (특수아동 포함 그룹 우선 등록)
+            used_twin_classes = set()
+            for gi in order_idx:
+                if not group_is_twin[gi]:
+                    continue
+                tg = same_class_groups[gi]
                 leader = tg[0]
                 cur_class = get_class_of(leader['id'])
                 group_has_special = any(tm['isSpecial'] for tm in tg)
-                if not leader['isSpecial'] and cur_class in used_leader_classes and len(used_leader_classes) < self.K:
+                if not leader['isSpecial'] and cur_class in used_twin_classes and len(used_twin_classes) < self.K:
                     ordered_classes = list(reversed(self.new_classes)) if group_has_special else self.new_classes
-                    free_classes = [cl for cl in ordered_classes if cl not in used_leader_classes]
+                    free_classes = [cl for cl in ordered_classes if cl not in used_twin_classes]
                     if free_classes:
                         free_class = free_classes[0]
                         cands = [
                             sid for sid in assignment[free_class]
-                            if sid not in all_twin_ids
+                            if sid not in all_group_ids
                             and not id_to_student[sid]['isSpecial']
                         ]
                         if cands:
@@ -698,21 +797,22 @@ class ClassOptimizer:
                             assignment[cur_class].append(swap_id)
                             assignment[free_class].append(leader['id'])
                             cur_class = free_class
-                used_leader_classes.add(cur_class)
+                used_twin_classes.add(cur_class)
 
-            # 2단계: 각 쌍생아/세쌍둥이(2~3명)의 모든 형제자매를 기준 리더 반으로 무조건 모이게 이동
-            for tg in ordered_groups:
-                leader = tg[0]
+            # 2단계: 같은반/동반/쌍생아/세쌍둥이 그룹의 모든 구성원을 기준 리더 반으로 무조건 모이게 이동
+            for gi in order_idx:
+                grp = same_class_groups[gi]
+                leader = grp[0]
                 leader_class = get_class_of(leader['id'])
                 if not leader_class:
                     continue
-                for follower in tg[1:]:
+                for follower in grp[1:]:
                     fol_class = get_class_of(follower['id'])
                     if fol_class == leader_class:
                         continue
                     cands = [
                         sid for sid in assignment[leader_class]
-                        if sid not in all_twin_ids
+                        if sid not in all_group_ids
                         and (follower['isSpecial'] or not id_to_student[sid]['isSpecial'])
                     ]
                     if cands:
@@ -1042,25 +1142,33 @@ class SmartClassApp(tk.Tk):
                     col_remarks = col_map.get('비고', col_map.get('특이사항', 7 if '반' not in col_map else 9))
 
                     gender = str(row[col_gender]).strip() if col_gender < len(row) else '남'
-                    prev_num = row[col_num] if col_num < len(row) else ''
-                    kor_val = int(row[col_kor]) if col_kor < len(row) and str(row[col_kor]).isdigit() else 0
-                    math_val = int(row[col_math]) if col_math < len(row) and str(row[col_math]).isdigit() else 0
+                    def _to_float(v):
+                        try:
+                            return float(str(v).strip())
+                        except Exception:
+                            return 0.0
+
+                    prev_num = str(row[col_num]).strip() if col_num < len(row) else ''
+                    if prev_num.endswith('.0'):
+                        prev_num = prev_num[:-2]
+                    kor_val = _to_float(row[col_kor]) if col_kor < len(row) else 0.0
+                    math_val = _to_float(row[col_math]) if col_math < len(row) else 0.0
                     rank_val = row[col_rank] if col_rank < len(row) else 99
                     score_val = row[col_score] if col_score < len(row) else 0
-                    score_num = float(score_val) if str(score_val).replace('.', '', 1).isdigit() else 0.0
+                    score_num = _to_float(score_val)
                     if score_num <= 0 and (kor_val > 0 or math_val > 0):
                         score_num = kor_val + math_val
                     remarks = str(row[col_remarks]).strip() if col_remarks < len(row) else ''
 
                     self.raw_records.append({
-                        'id': f"{prev_class}_{prev_num}_{name}",
+                        'id': f"{prev_class}_{prev_num}_{name}_{len(self.raw_records)}",
                         'prevClass': prev_class,
                         'prevNumber': prev_num,
                         'name': name,
                         'gender': gender,
                         'kor': kor_val,
                         'math': math_val,
-                        'rank': int(rank_val) if str(rank_val).isdigit() else 99,
+                        'rank': int(round(_to_float(rank_val))) if str(rank_val).strip() else 99,
                         'score': score_num,
                         'remarks': remarks
                     })
