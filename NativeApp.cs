@@ -110,30 +110,72 @@ namespace SmartClassAssigner
             return result;
         }
 
+        private static readonly string[] TwinKeywords = new string[]
+        {
+            "세쌍둥이", "세쌍동이", "쌍생아", "쌍둥이", "쌍동이",
+            "남매둥이", "자매둥이", "형제둥이", "일란성", "이란성", "다태아", "쌍둥", "둥이"
+        };
+
+        public static bool IsTwinRemark(string remarks)
+        {
+            if (string.IsNullOrEmpty(remarks)) return false;
+            foreach (var kw in TwinKeywords)
+            {
+                if (remarks.Contains(kw)) return true;
+            }
+            return false;
+        }
+
         public static List<string> ParseTwinRequests(string remarks)
         {
             List<string> result = new List<string>();
             if (string.IsNullOrEmpty(remarks)) return result;
 
-            string[] patterns = new string[]
+            string kwAlt = string.Join("|", TwinKeywords);
+            // 1. 괄호 안에 적힌 한 명 또는 여러 명의 이름 파싱: 예) 쌍둥이(김철수), 세쌍둥이(김철수, 김민수)
+            string parenPat = @"(?:" + kwAlt + @")\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]";
+            foreach (Match m in Regex.Matches(remarks, parenPat))
             {
-                @"(?:쌍생아|쌍둥이|쌍동이)\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?",
-                @"(?:쌍생아|쌍둥이|쌍동이)\s+([가-힣a-zA-Z]{2,10})"
-            };
-
-            foreach (var pat in patterns)
-            {
-                var matches = Regex.Matches(remarks, pat);
-                foreach (Match m in matches)
+                string inner = m.Groups[1].Value;
+                string[] tokens = Regex.Split(inner, @"[,/·&\+\s]+");
+                foreach (string rawTok in tokens)
                 {
-                    string name = m.Groups[1].Value.Trim();
-                    if (!string.IsNullOrEmpty(name) && !result.Contains(name))
+                    string tok = rawTok.Trim();
+                    if (Regex.IsMatch(tok, @"^[가-힣a-zA-Z]{2,10}$") && !result.Contains(tok))
                     {
-                        result.Add(name);
+                        result.Add(tok);
                     }
                 }
             }
+
+            // 2. 괄호 없이 구분자(: / - / 공백)로 적힌 이름 파싱 (보조)
+            string plainPat = @"(?:" + kwAlt + @")\s*(?:[\:\-]\s*|\s+)([가-힣a-zA-Z]{2,10})";
+            foreach (Match m in Regex.Matches(remarks, plainPat))
+            {
+                string name = m.Groups[1].Value.Trim();
+                if (!string.IsNullOrEmpty(name) && !result.Contains(name))
+                {
+                    result.Add(name);
+                }
+            }
             return result;
+        }
+
+        private static readonly string[] SpecialKeywords = new string[]
+        {
+            "특수", "도움반", "도움실", "도움학급", "도움아동", "도움학생",
+            "통합반", "통합학급", "통합아동", "통합학생", "통합교육", "통합지원", "통합대상",
+            "특수학", "특교", "특아", "장애", "자폐", "발달지연", "경계선지능"
+        };
+
+        public static bool IsSpecialStudent(string remarks)
+        {
+            if (string.IsNullOrEmpty(remarks)) return false;
+            foreach (var kw in SpecialKeywords)
+            {
+                if (remarks.Contains(kw)) return true;
+            }
+            return false;
         }
     }
 
@@ -460,7 +502,7 @@ namespace SmartClassAssigner
                         Rank = rank,
                         Score = score,
                         Remarks = remarks,
-                        IsSpecial = remarks.Contains("특수"),
+                        IsSpecial = NameParser.IsSpecialStudent(remarks),
                         SeparateFromNames = NameParser.ParseSeparationRequests(remarks),
                         TwinNames = NameParser.ParseTwinRequests(remarks)
                     };
@@ -661,7 +703,7 @@ namespace SmartClassAssigner
                     Rank = rank,
                     Score = score,
                     Remarks = remarks,
-                    IsSpecial = remarks.Contains("특수"),
+                    IsSpecial = NameParser.IsSpecialStudent(remarks),
                     SeparateFromNames = NameParser.ParseSeparationRequests(remarks),
                     TwinNames = NameParser.ParseTwinRequests(remarks)
                 };
@@ -891,12 +933,12 @@ namespace SmartClassAssigner
                     int remarkStyle = 2;
                     string rem = s.Remarks ?? "";
                     if (rem.Contains("생활지도")) remarkStyle = 3;
-                    else if (rem.Contains("특수")) remarkStyle = 4;
+                    else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
                     else if (rem.Contains("다문화")) remarkStyle = 5;
                     else if (rem.Contains("학습부진")) remarkStyle = 6;
                     else if (rem.Contains("분리요청")) remarkStyle = 7;
                     else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (rem.Contains("쌍생아") || rem.Contains("쌍둥이") || rem.Contains("쌍동이")) remarkStyle = 9;
+                    else if (NameParser.IsTwinRemark(rem)) remarkStyle = 9;
 
                     // 번호, 이름, 성별
                     sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"2\"><is><t>{1}</t></is></c>\n", rowIdx, EscapeXml(s.PrevNumber ?? ""));
@@ -934,12 +976,12 @@ namespace SmartClassAssigner
                     int remarkStyle = 2;
                     string rem = s.Remarks ?? "";
                     if (rem.Contains("생활지도")) remarkStyle = 3;
-                    else if (rem.Contains("특수")) remarkStyle = 4;
+                    else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
                     else if (rem.Contains("다문화")) remarkStyle = 5;
                     else if (rem.Contains("학습부진")) remarkStyle = 6;
                     else if (rem.Contains("분리요청")) remarkStyle = 7;
                     else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (rem.Contains("쌍생아") || rem.Contains("쌍둥이") || rem.Contains("쌍동이")) remarkStyle = 9;
+                    else if (NameParser.IsTwinRemark(rem)) remarkStyle = 9;
 
                     for (int c = 0; c < vals.Length; c++)
                     {
@@ -1011,48 +1053,107 @@ namespace SmartClassAssigner
             Dictionary<string, List<string>> assignment = new Dictionary<string, List<string>>();
             foreach (var c in newClasses) assignment[c] = new List<string>();
 
-            // 1. 초기 지그재그(스네이크) 배정
-            List<StudentRecord> boys = new List<StudentRecord>();
-            List<StudentRecord> girls = new List<StudentRecord>();
             foreach (var s in students)
             {
-                if (s.Gender == "여") girls.Add(s);
-                else boys.Add(s);
+                if (!s.IsSpecial && NameParser.IsSpecialStudent(s.Remarks)) s.IsSpecial = true;
             }
 
-            if (scoreType == "score")
+            // 1. 특수아동 가장 마지막 반부터 역순으로 한 명씩 균등 배치 후, 나머지 학생 스네이크 균형 배정
+            List<StudentRecord> specialStudents = new List<StudentRecord>();
+            List<StudentRecord> regularBoys = new List<StudentRecord>();
+            List<StudentRecord> regularGirls = new List<StudentRecord>();
+            foreach (var s in students)
             {
-                boys.Sort((a, b) => b.Score.CompareTo(a.Score));
-                girls.Sort((a, b) => b.Score.CompareTo(a.Score));
-            }
-            else
-            {
-                boys.Sort((a, b) => a.Rank.CompareTo(b.Rank));
-                girls.Sort((a, b) => a.Rank.CompareTo(b.Rank));
+                if (s.IsSpecial) specialStudents.Add(s);
+                else if (s.Gender == "여") regularGirls.Add(s);
+                else regularBoys.Add(s);
             }
 
-            Action<List<StudentRecord>, int> snake = (list, offset) =>
+            Comparison<StudentRecord> scoreCmp = (a, b) => (scoreType == "score") ? b.Score.CompareTo(a.Score) : a.Rank.CompareTo(b.Rank);
+            specialStudents.Sort(scoreCmp);
+            regularBoys.Sort(scoreCmp);
+            regularGirls.Sort(scoreCmp);
+
+            int[] boyCounts = new int[K];
+            int[] girlCounts = new int[K];
+            int[] totalCounts = new int[K];
+
+            // 특수아동: 가장 마지막 반(K-1)부터 역순(K-1, K-2, ..., 0)으로 한 명씩 골고루 배치
+            for (int i = 0; i < specialStudents.Count; i++)
             {
+                int targetIdx = K - 1 - (i % K);
+                var sp = specialStudents[i];
+                assignment[newClasses[targetIdx]].Add(sp.Id);
+                totalCounts[targetIdx]++;
+                if (sp.Gender == "여") girlCounts[targetIdx]++;
+                else boyCounts[targetIdx]++;
+            }
+
+            int totalSpecial = specialStudents.Count;
+            int baseSpec = totalSpecial / K;
+            int remSpec = totalSpecial % K;
+            int[] targetSpec = new int[K];
+            for (int i = 0; i < K; i++)
+            {
+                targetSpec[i] = baseSpec + (i >= K - remSpec ? 1 : 0);
+            }
+
+            Action<List<StudentRecord>, int, bool> balancedSnake = (list, offset, isGirl) =>
+            {
+                if (K == 0) return;
                 int curr = offset % K;
                 int dir = 1;
                 foreach (var s in list)
                 {
-                    assignment[newClasses[curr]].Add(s.Id);
-                    if (dir == 1)
+                    // 현재 최소 키(남학생은 (남자수, 총원), 여학생은 (총원, 여자수))를 가진 반 탐색
+                    int bestPrimary = int.MaxValue;
+                    int bestSecondary = int.MaxValue;
+                    for (int i = 0; i < K; i++)
                     {
-                        if (curr == K - 1) dir = -1;
-                        else curr++;
+                        int p = isGirl ? totalCounts[i] : boyCounts[i];
+                        int sec = isGirl ? girlCounts[i] : totalCounts[i];
+                        if (p < bestPrimary || (p == bestPrimary && sec < bestSecondary))
+                        {
+                            bestPrimary = p;
+                            bestSecondary = sec;
+                        }
                     }
-                    else
+
+                    // 스네이크 커서 위치부터 진행 방향으로 최소 키 반 선택
+                    int chosen = -1;
+                    for (int step = 0; step < K * 2; step++)
                     {
-                        if (curr == 0) dir = 1;
-                        else curr--;
+                        int idx = curr;
+                        int p = isGirl ? totalCounts[idx] : boyCounts[idx];
+                        int sec = isGirl ? girlCounts[idx] : totalCounts[idx];
+                        if (p == bestPrimary && sec == bestSecondary && chosen == -1)
+                        {
+                            chosen = idx;
+                            // 커서를 다음 스네이크 위치로 이동 후 종료
+                            if (K > 1)
+                            {
+                                if (dir == 1) { if (curr == K - 1) dir = -1; else curr++; }
+                                else { if (curr == 0) dir = 1; else curr--; }
+                            }
+                            break;
+                        }
+                        if (K > 1)
+                        {
+                            if (dir == 1) { if (curr == K - 1) dir = -1; else curr++; }
+                            else { if (curr == 0) dir = 1; else curr--; }
+                        }
                     }
+                    if (chosen == -1) chosen = 0;
+
+                    assignment[newClasses[chosen]].Add(s.Id);
+                    totalCounts[chosen]++;
+                    if (s.Gender == "여") girlCounts[chosen]++;
+                    else boyCounts[chosen]++;
                 }
             };
 
-            snake(boys, 0);
-            snake(girls, 1);
+            balancedSnake(regularBoys, 0, false);
+            balancedSnake(regularGirls, K > 1 ? 1 : 0, true);
 
             // 2. Simulated Annealing 제약 최적화
             Dictionary<string, StudentRecord> idMap = new Dictionary<string, StudentRecord>();
@@ -1121,17 +1222,25 @@ namespace SmartClassAssigner
 
                 if (group.Count > 1)
                 {
-                    // "이 때, 가나다 순으로 더 빠른 이름인 사람 반으로 모이게 해줘."
-                    group.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCulture));
+                    // 특수아동이 포함된 쌍생아/다태아 그룹은 특수아동 반(우선 규칙)을 기준 반으로 고정, 그 외에는 가나다순 선순위 이름 기준
+                    group.Sort((a, b) =>
+                    {
+                        int specCmp = b.IsSpecial.CompareTo(a.IsSpecial);
+                        if (specCmp != 0) return specCmp;
+                        return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+                    });
                     twinGroups.Add(group);
                 }
             }
 
+            double avgWeighted = K > 0 ? ((double)(students.Count + totalSpecial) / K) : 0;
+
             Func<double> calcEnergy = () =>
             {
                 double penalty = 0;
-                foreach (var c in newClasses)
+                for (int ci = 0; ci < K; ci++)
                 {
+                    string c = newClasses[ci];
                     List<string> ids = assignment[c];
                     HashSet<string> seenFirstNames = new HashSet<string>();
                     int mCount = 0, fCount = 0, specCount = 0;
@@ -1165,15 +1274,17 @@ namespace SmartClassAssigner
                         }
                     }
 
+                    // [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아 규칙보다 우선)
+                    penalty += Math.Abs(specCount - targetSpec[ci]) * 5000000;
                     // 성비 균등
                     penalty += Math.Abs(mCount - fCount) * 1000;
                     // 특수아동 가중 인원 균등
                     int weighted = ids.Count + specCount;
-                    penalty += Math.Abs(weighted - ((double)students.Count / K)) * 5000;
+                    penalty += Math.Abs(weighted - avgWeighted) * 5000;
                 }
 
-                // 쌍생아 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
-                // 1) 각 쌍생아는 가나다순으로 가장 빠른 리더 반으로 모임
+                // 쌍생아(2인/3인) 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
+                // 1) 같은 쌍생아/다태아 그룹(2~3명)은 무조건 같은 반(기준 리더 반)으로 모임
                 foreach (var tg in twinGroups)
                 {
                     var leader = tg[0];
@@ -1192,7 +1303,7 @@ namespace SmartClassAssigner
                     }
                 }
 
-                // 2) 한 반에 쌍생아는 최대 한 쌍만 배정 (고루 분산)
+                // 2) 한 반에 쌍생아는 최대 한 그룹만 배정 (고루 분산; 같은 반 모으기보다 낮은 가중치)
                 foreach (var cl in newClasses)
                 {
                     int twinsInClass = 0;
@@ -1209,7 +1320,7 @@ namespace SmartClassAssigner
                     }
                     if (twinsInClass > 1)
                     {
-                        penalty += (twinsInClass - 1) * 3000000;
+                        penalty += (twinsInClass - 1) * 1500000;
                     }
                 }
 
@@ -1223,6 +1334,7 @@ namespace SmartClassAssigner
             for (int it = 0; it < 1500; it++)
             {
                 if (currentEnergy == 0) break;
+                if (K < 2) break;
 
                 int c1Idx = rnd.Next(K);
                 int c2Idx = rnd.Next(K);
@@ -1235,9 +1347,21 @@ namespace SmartClassAssigner
                 string id1 = assignment[c1][rnd.Next(assignment[c1].Count)];
                 var s1 = idMap[id1];
 
-                // 동일 성별 교환 우선
-                List<string> sameGender = assignment[c2].FindAll(x => idMap[x].Gender == s1.Gender);
-                string id2 = sameGender.Count > 0 ? sameGender[rnd.Next(sameGender.Count)] : assignment[c2][rnd.Next(assignment[c2].Count)];
+                // 특수아동인 경우 역순 배치를 유지하기 위해 상대 반의 특수아동과 우선 교환
+                string id2 = null;
+                if (s1.IsSpecial)
+                {
+                    List<string> otherSpecs = assignment[c2].FindAll(x => idMap[x].IsSpecial && idMap[x].Gender == s1.Gender);
+                    if (otherSpecs.Count == 0) otherSpecs = assignment[c2].FindAll(x => idMap[x].IsSpecial);
+                    if (otherSpecs.Count > 0) id2 = otherSpecs[rnd.Next(otherSpecs.Count)];
+                }
+                if (id2 == null)
+                {
+                    // 동일 성별 교환 우선 (비특수 학생 우선)
+                    List<string> sameGender = assignment[c2].FindAll(x => idMap[x].Gender == s1.Gender && idMap[x].IsSpecial == s1.IsSpecial);
+                    if (sameGender.Count == 0) sameGender = assignment[c2].FindAll(x => idMap[x].Gender == s1.Gender);
+                    id2 = sameGender.Count > 0 ? sameGender[rnd.Next(sameGender.Count)] : assignment[c2][rnd.Next(assignment[c2].Count)];
+                }
 
                 assignment[c1].Remove(id1);
                 assignment[c2].Remove(id2);
@@ -1262,7 +1386,89 @@ namespace SmartClassAssigner
                 temp *= cooling;
             }
 
-            // 쌍생아 배정 규칙 확정 강제 (100% 무조건 보장)
+            HashSet<string> allTwinIds = new HashSet<string>();
+            foreach (var tg in twinGroups)
+            {
+                foreach (var tm in tg) allTwinIds.Add(tm.Id);
+            }
+
+            // 특수아동 마지막 반부터 역순 균등 배치 확정 강제
+            Action enforceSpecialRules = () =>
+            {
+                if (specialStudents.Count == 0 || K < 2) return;
+
+                while (true)
+                {
+                    int overIdx = -1;
+                    int underIdx = -1;
+
+                    // 부족한 반은 가장 마지막 반(K-1)부터 역순으로 탐색
+                    for (int i = K - 1; i >= 0; i--)
+                    {
+                        int sc = 0;
+                        foreach (var sid in assignment[newClasses[i]]) if (idMap[sid].IsSpecial) sc++;
+                        if (sc < targetSpec[i]) { underIdx = i; break; }
+                    }
+
+                    // 초과한 반 탐색
+                    for (int i = 0; i < K; i++)
+                    {
+                        int sc = 0;
+                        foreach (var sid in assignment[newClasses[i]]) if (idMap[sid].IsSpecial) sc++;
+                        if (sc > targetSpec[i]) { overIdx = i; break; }
+                    }
+
+                    if (overIdx == -1 || underIdx == -1) break;
+
+                    string cOver = newClasses[overIdx];
+                    string cUnder = newClasses[underIdx];
+
+                    // 초과 반에서 이동할 특수아동 선택 (비쌍생아 우선)
+                    string moveSpecId = null;
+                    foreach (var sid in assignment[cOver])
+                    {
+                        if (idMap[sid].IsSpecial && !allTwinIds.Contains(sid)) { moveSpecId = sid; break; }
+                    }
+                    if (moveSpecId == null)
+                    {
+                        foreach (var sid in assignment[cOver])
+                        {
+                            if (idMap[sid].IsSpecial) { moveSpecId = sid; break; }
+                        }
+                    }
+                    if (moveSpecId == null) break;
+
+                    var specStd = idMap[moveSpecId];
+                    string swapRegId = null;
+                    double bestScore = double.MaxValue;
+
+                    foreach (var sid in assignment[cUnder])
+                    {
+                        var cand = idMap[sid];
+                        if (cand.IsSpecial) continue;
+
+                        double cost = Math.Abs(cand.Score - specStd.Score);
+                        if (allTwinIds.Contains(sid)) cost += 1000000;
+                        if (cand.Gender != specStd.Gender) cost += 50000;
+                        if (cost < bestScore)
+                        {
+                            bestScore = cost;
+                            swapRegId = sid;
+                        }
+                    }
+
+                    if (swapRegId == null) break;
+
+                    assignment[cOver].Remove(moveSpecId);
+                    assignment[cUnder].Remove(swapRegId);
+                    assignment[cOver].Add(swapRegId);
+                    assignment[cUnder].Add(moveSpecId);
+                }
+            };
+
+            enforceSpecialRules();
+
+            // 쌍생아(2인/3인) 배정 규칙 확정 강제 (특수아동 우선 보호)
             Action enforceTwinRules = () =>
             {
                 if (twinGroups.Count == 0) return;
@@ -1276,28 +1482,41 @@ namespace SmartClassAssigner
                     return null;
                 };
 
-                HashSet<string> allTwinIds = new HashSet<string>();
-                foreach (var tg in twinGroups)
+                // 1단계: 특수아동 포함 쌍생아 그룹을 먼저 등록하여 특수아동 반은 고정하고, 일반 쌍생아 그룹만 빈 반으로 분산
+                List<List<StudentRecord>> orderedGroups = new List<List<StudentRecord>>(twinGroups);
+                orderedGroups.Sort((a, b) =>
                 {
-                    foreach (var tm in tg) allTwinIds.Add(tm.Id);
-                }
+                    bool aSpec = false, bSpec = false;
+                    foreach (var tm in a) if (tm.IsSpecial) { aSpec = true; break; }
+                    foreach (var tm in b) if (tm.IsSpecial) { bSpec = true; break; }
+                    return bSpec.CompareTo(aSpec);
+                });
 
-                // 1단계: 각 쌍생아 리더가 서로 다른 반에 고루 배정되도록 보장 (한 반에 한 쌍만)
                 HashSet<string> usedLeaderClasses = new HashSet<string>();
-                for (int gi = 0; gi < twinGroups.Count; gi++)
+                for (int gi = 0; gi < orderedGroups.Count; gi++)
                 {
-                    var leader = twinGroups[gi][0];
+                    var tg = orderedGroups[gi];
+                    var leader = tg[0];
                     string curClass = getClassOf(leader.Id);
+                    bool groupHasSpecial = false;
+                    foreach (var tm in tg) if (tm.IsSpecial) { groupHasSpecial = true; break; }
 
-                    if (usedLeaderClasses.Contains(curClass) && usedLeaderClasses.Count < K)
+                    // 특수아동이 리더인 경우 특수아동 역순 배치 반을 최우선으로 유지
+                    if (!leader.IsSpecial && usedLeaderClasses.Contains(curClass) && usedLeaderClasses.Count < K)
                     {
                         string freeClass = null;
-                        foreach (var cl in newClasses)
+                        if (groupHasSpecial)
                         {
-                            if (!usedLeaderClasses.Contains(cl))
+                            for (int ci = K - 1; ci >= 0; ci--)
                             {
-                                freeClass = cl;
-                                break;
+                                if (!usedLeaderClasses.Contains(newClasses[ci])) { freeClass = newClasses[ci]; break; }
+                            }
+                        }
+                        else
+                        {
+                            foreach (var cl in newClasses)
+                            {
+                                if (!usedLeaderClasses.Contains(cl)) { freeClass = cl; break; }
                             }
                         }
 
@@ -1309,14 +1528,12 @@ namespace SmartClassAssigner
                             {
                                 if (allTwinIds.Contains(sid)) continue;
                                 var cand = idMap[sid];
-                                if (cand.Gender == leader.Gender)
+                                if (cand.IsSpecial) continue;
+                                double cost = Math.Abs(cand.Score - leader.Score) + (cand.Gender == leader.Gender ? 0 : 500000);
+                                if (cost < bestDiff)
                                 {
-                                    double diff = Math.Abs(cand.Score - leader.Score);
-                                    if (diff < bestDiff)
-                                    {
-                                        bestDiff = diff;
-                                        swapTargetId = sid;
-                                    }
+                                    bestDiff = cost;
+                                    swapTargetId = sid;
                                 }
                             }
 
@@ -1333,8 +1550,8 @@ namespace SmartClassAssigner
                     usedLeaderClasses.Add(curClass);
                 }
 
-                // 2단계: 각 쌍생아의 모든 형제자매를 가나다순 리더의 반으로 모이게 이동 (동일 성별 맞교환으로 정원/성비 불변)
-                foreach (var tg in twinGroups)
+                // 2단계: 각 쌍생아/세쌍둥이(2~3명)의 모든 형제자매를 기준 리더 반으로 무조건 모이게 이동
+                foreach (var tg in orderedGroups)
                 {
                     var leader = tg[0];
                     string leaderClass = getClassOf(leader.Id);
@@ -1352,25 +1569,27 @@ namespace SmartClassAssigner
                         {
                             if (allTwinIds.Contains(sid)) continue;
                             var cand = idMap[sid];
-                            if (cand.Gender == follower.Gender)
+                            // 특수아동 역순 배치 보호: 비특수 쌍생아 이동 시 특수아동은 절대 맞교환하지 않음
+                            if (!follower.IsSpecial && cand.IsSpecial) continue;
+
+                            bool hasSepConflict = false;
+                            foreach (var sepName in cand.SeparateFromNames)
                             {
-                                bool hasSepConflict = false;
-                                foreach (var sepName in cand.SeparateFromNames)
+                                if (nameToIds.ContainsKey(sepName))
                                 {
-                                    if (nameToIds.ContainsKey(sepName))
+                                    foreach (var tid in nameToIds[sepName])
                                     {
-                                        foreach (var tid in nameToIds[sepName])
-                                        {
-                                            if (assignment[folClass].Contains(tid)) { hasSepConflict = true; break; }
-                                        }
+                                        if (assignment[folClass].Contains(tid)) { hasSepConflict = true; break; }
                                     }
                                 }
-                                double diff = Math.Abs(cand.Score - follower.Score) + (hasSepConflict ? 100000 : 0);
-                                if (diff < bestDiff)
-                                {
-                                    bestDiff = diff;
-                                    swapTargetId = sid;
-                                }
+                            }
+                            double genderPenalty = (cand.Gender == follower.Gender) ? 0 : 500000;
+                            double specProtection = (follower.IsSpecial && !cand.IsSpecial) ? 2000000 : 0;
+                            double diff = Math.Abs(cand.Score - follower.Score) + genderPenalty + specProtection + (hasSepConflict ? 100000 : 0);
+                            if (diff < bestDiff)
+                            {
+                                bestDiff = diff;
+                                swapTargetId = sid;
                             }
                         }
 
@@ -1381,11 +1600,19 @@ namespace SmartClassAssigner
                             assignment[folClass].Add(swapTargetId);
                             assignment[leaderClass].Add(follower.Id);
                         }
+                        else if (!follower.IsSpecial)
+                        {
+                            // 맞교환 대상이 전혀 없을 때도 비특수 쌍생아는 기준 반으로 무조건 이동 보장
+                            assignment[folClass].Remove(follower.Id);
+                            assignment[leaderClass].Add(follower.Id);
+                        }
                     }
                 }
             };
 
             enforceTwinRules();
+            // 특수아동 관련 규칙 최우선 보장 재검증
+            enforceSpecialRules();
 
             // 3. 번호 부여
             var finalResult = new Dictionary<string, List<StudentRecord>>();
@@ -2955,12 +3182,12 @@ namespace SmartClassAssigner
                             Color pillBorder = Color.FromArgb(203, 213, 225);
 
                             if (tag.Contains("생활지도")) { pillBg = Color.FromArgb(255, 209, 213); pillFg = Color.FromArgb(159, 18, 57); pillBorder = Color.FromArgb(253, 164, 175); }
-                            else if (tag.Contains("특수")) { pillBg = Color.FromArgb(191, 219, 254); pillFg = Color.FromArgb(30, 64, 175); pillBorder = Color.FromArgb(147, 197, 253); }
+                            else if (NameParser.IsSpecialStudent(tag)) { pillBg = Color.FromArgb(191, 219, 254); pillFg = Color.FromArgb(30, 64, 175); pillBorder = Color.FromArgb(147, 197, 253); }
                             else if (tag.Contains("다문화")) { pillBg = Color.FromArgb(254, 240, 138); pillFg = Color.FromArgb(133, 77, 14); pillBorder = Color.FromArgb(253, 224, 71); }
                             else if (tag.Contains("학습부진")) { pillBg = Color.FromArgb(254, 215, 170); pillFg = Color.FromArgb(154, 52, 18); pillBorder = Color.FromArgb(253, 186, 116); }
                             else if (tag.Contains("분리요청")) { pillBg = Color.FromArgb(233, 213, 255); pillFg = Color.FromArgb(107, 33, 168); pillBorder = Color.FromArgb(216, 180, 254); }
                             else if (tag.Contains("운동부")) { pillBg = Color.FromArgb(187, 247, 208); pillFg = Color.FromArgb(22, 101, 52); pillBorder = Color.FromArgb(134, 239, 172); }
-                            else if (tag.Contains("쌍생아") || tag.Contains("쌍둥이") || tag.Contains("쌍동이")) { pillBg = Color.FromArgb(204, 251, 241); pillFg = Color.FromArgb(15, 118, 110); pillBorder = Color.FromArgb(153, 246, 228); }
+                            else if (NameParser.IsTwinRemark(tag)) { pillBg = Color.FromArgb(204, 251, 241); pillFg = Color.FromArgb(15, 118, 110); pillBorder = Color.FromArgb(153, 246, 228); }
 
                             using (Font bf = AppFont.Get(11f, FontStyle.Bold))
                             {
@@ -3134,9 +3361,9 @@ namespace SmartClassAssigner
                         MathScore = mathM,
                         Rank = i * 2 + 1,
                         Score = scoreM,
-                        Remarks = remarksPool[(idCounter) % remarksPool.Length],
-                        IsSpecial = remarksPool[(idCounter) % remarksPool.Length].Contains("특수"),
-                        SeparateFromNames = NameParser.ParseSeparationRequests(remarksPool[(idCounter) % remarksPool.Length])
+                        Remarks = remarksPool[((idCounter - 1) / 2) % remarksPool.Length],
+                        IsSpecial = NameParser.IsSpecialStudent(remarksPool[((idCounter - 1) / 2) % remarksPool.Length]),
+                        SeparateFromNames = NameParser.ParseSeparationRequests(remarksPool[((idCounter - 1) / 2) % remarksPool.Length])
                     };
                     string surM, fM;
                     NameParser.ParseName(sM.Name, out surM, out fM);
@@ -3145,6 +3372,7 @@ namespace SmartClassAssigner
                     {
                         sM.Remarks = "쌍생아 (최하은)";
                     }
+                    sM.IsSpecial = NameParser.IsSpecialStudent(sM.Remarks);
                     sM.SeparateFromNames = NameParser.ParseSeparationRequests(sM.Remarks);
                     sM.TwinNames = NameParser.ParseTwinRequests(sM.Remarks);
                     rawRecords.Add(sM);
@@ -3165,9 +3393,9 @@ namespace SmartClassAssigner
                         MathScore = mathF,
                         Rank = i * 2 + 2,
                         Score = scoreF,
-                        Remarks = remarksPool[(idCounter + 3) % remarksPool.Length],
-                        IsSpecial = remarksPool[(idCounter + 3) % remarksPool.Length].Contains("특수"),
-                        SeparateFromNames = NameParser.ParseSeparationRequests(remarksPool[(idCounter + 3) % remarksPool.Length])
+                        Remarks = remarksPool[((idCounter / 2) + 3) % remarksPool.Length],
+                        IsSpecial = NameParser.IsSpecialStudent(remarksPool[((idCounter / 2) + 3) % remarksPool.Length]),
+                        SeparateFromNames = NameParser.ParseSeparationRequests(remarksPool[((idCounter / 2) + 3) % remarksPool.Length])
                     };
                     string surF, fF;
                     NameParser.ParseName(sF.Name, out surF, out fF);
@@ -3176,6 +3404,7 @@ namespace SmartClassAssigner
                     {
                         sF.Remarks = "쌍생아 (최시우)";
                     }
+                    sF.IsSpecial = NameParser.IsSpecialStudent(sF.Remarks);
                     sF.SeparateFromNames = NameParser.ParseSeparationRequests(sF.Remarks);
                     sF.TwinNames = NameParser.ParseTwinRequests(sF.Remarks);
                     rawRecords.Add(sF);

@@ -40,9 +40,23 @@ REMARK_COLORS = {
     '보건':     {'bg': '#FCE7F3', 'fg': '#9D174D', 'rgb': 'FCE7F3'},
 }
 
+SPECIAL_KEYWORDS = (
+    '특수', '도움반', '도움실', '도움학급', '도움아동', '도움학생',
+    '통합반', '통합학급', '통합아동', '통합학생', '통합교육', '통합지원', '통합대상',
+    '특수학', '특교', '특아', '장애', '자폐', '발달지연', '경계선지능'
+)
+
+def is_special_student(remark_text):
+    if not remark_text:
+        return False
+    text = str(remark_text)
+    return any(kw in text for kw in SPECIAL_KEYWORDS)
+
 def get_remark_style(remark_text):
     if not remark_text:
         return None
+    if is_special_student(remark_text):
+        return REMARK_COLORS['특수']
     for kw, style in REMARK_COLORS.items():
         if kw in remark_text:
             return style
@@ -80,19 +94,36 @@ def parse_separation_requests(remark_text):
                 names.append(name)
     return names
 
+TWIN_KEYWORDS = (
+    '세쌍둥이', '세쌍동이', '쌍생아', '쌍둥이', '쌍동이',
+    '남매둥이', '자매둥이', '형제둥이', '일란성', '이란성', '다태아', '쌍둥', '둥이'
+)
+
+def is_twin_remark(remark_text):
+    if not remark_text:
+        return False
+    text = str(remark_text)
+    return any(kw in text for kw in TWIN_KEYWORDS)
+
 def parse_twin_requests(remark_text):
     if not remark_text:
         return []
     names = []
-    patterns = [
-        r'(?:쌍생아|쌍둥이|쌍동이)\s*[\(\:\-]?\s*([가-힣a-zA-Z]{2,10})\s*[\)]?',
-        r'(?:쌍생아|쌍둥이|쌍동이)\s+([가-힣a-zA-Z]{2,10})'
-    ]
-    for pat in patterns:
-        for match in re.finditer(pat, str(remark_text)):
-            name = match.group(1).strip()
-            if name and name not in names:
-                names.append(name)
+    kw_alt = '|'.join(TWIN_KEYWORDS)
+    # 1. 괄호 안에 적힌 1~2명 이상 이름 파싱
+    paren_pat = rf'(?:{kw_alt})\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]'
+    for match in re.finditer(paren_pat, str(remark_text)):
+        inner = match.group(1)
+        for raw_tok in re.split(r'[,/·&\+\s]+', inner):
+            tok = raw_tok.strip()
+            if re.match(r'^[가-힣a-zA-Z]{2,10}$', tok) and tok not in names:
+                names.append(tok)
+    # 2. 괄호 없는 형식 보조 파싱
+    plain_pat = rf'(?:{kw_alt})\s*(?:[\:\-]\s*|\s+)([가-힣a-zA-Z]{{2,10}})'
+    for match in re.finditer(plain_pat, str(remark_text)):
+        name = match.group(1).strip()
+        if name and name not in names:
+            names.append(name)
     return names
 
 def parse_remark_tags(remark_text):
@@ -108,7 +139,7 @@ def parse_remark_tags(remark_text):
     tokens = re.split(r'[,/;\s]+', text)
     for token in tokens:
         t = token.strip()
-        if t and not t.startswith('분리') and not any(k in t for k in ['쌍생아', '쌍둥이', '쌍동이']) and len(t) >= 2 and t not in tags:
+        if t and not t.startswith('분리') and not is_twin_remark(t) and len(t) >= 2 and t not in tags:
             tags.append(t)
     return tags
 
@@ -357,50 +388,93 @@ class ClassOptimizer:
             s['tags'] = parse_remark_tags(s.get('remarks', ''))
             s['separateFrom'] = parse_separation_requests(s.get('remarks', ''))
             s['twinNames'] = parse_twin_requests(s.get('remarks', ''))
-            s['isSpecial'] = any(k in str(s.get('remarks', '')) for k in ['특수', '특수아동', '특수반'])
+            s['isSpecial'] = bool(s.get('isSpecial')) or is_special_student(s.get('remarks', ''))
 
         self.name_to_ids = defaultdict(list)
         for s in self.students:
             self.name_to_ids[s['name']].append(s['id'])
 
     def run_optimization(self):
-        # 1. 초기 지그재그(스네이크) 분산 배정
+        # 1. 특수아동 가장 마지막 반부터 역순으로 한 명씩 균등 배치 후, 나머지 학생 스네이크 균형 배정
         assignment = {c: [] for c in self.new_classes}
-        
-        # 성별 및 성적 기준 정렬
+        if self.K == 0:
+            return assignment
+
         reverse_sort = (self.score_type == 'score')
         sort_key = (lambda x: x.get('score', 0)) if self.score_type == 'score' else (lambda x: x.get('rank', 9999))
 
-        boys = sorted([s for s in self.students if s.get('gender') == '남'], key=sort_key, reverse=reverse_sort)
-        girls = sorted([s for s in self.students if s.get('gender') == '여'], key=sort_key, reverse=reverse_sort)
+        special_students = sorted([s for s in self.students if s['isSpecial']], key=sort_key, reverse=reverse_sort)
+        regular_boys = sorted([s for s in self.students if not s['isSpecial'] and s.get('gender') != '여'], key=sort_key, reverse=reverse_sort)
+        regular_girls = sorted([s for s in self.students if not s['isSpecial'] and s.get('gender') == '여'], key=sort_key, reverse=reverse_sort)
 
-        # 지그재그 배분
-        def snake_assign(student_list, start_offset=0):
-            idx = 0
+        boy_counts = [0] * self.K
+        girl_counts = [0] * self.K
+        total_counts = [0] * self.K
+
+        # 특수아동: 가장 마지막 반(K-1)부터 역순으로 한 명씩 골고루 배치
+        for idx, sp in enumerate(special_students):
+            target_idx = self.K - 1 - (idx % self.K)
+            assignment[self.new_classes[target_idx]].append(sp['id'])
+            total_counts[target_idx] += 1
+            if sp.get('gender') == '여':
+                girl_counts[target_idx] += 1
+            else:
+                boy_counts[target_idx] += 1
+
+        total_special = len(special_students)
+        base_spec = total_special // self.K
+        rem_spec = total_special % self.K
+        target_spec = [base_spec + (1 if i >= self.K - rem_spec else 0) for i in range(self.K)]
+
+        def balanced_snake_assign(student_list, start_offset=0, is_girl=False):
+            curr = start_offset % self.K
             direction = 1
-            curr_class_idx = start_offset % self.K
             for s in student_list:
-                assignment[self.new_classes[curr_class_idx]].append(s['id'])
-                if direction == 1:
-                    if curr_class_idx == self.K - 1:
-                        direction = -1
-                    else:
-                        curr_class_idx += 1
-                else:
-                    if curr_class_idx == 0:
-                        direction = 1
-                    else:
-                        curr_class_idx -= 1
+                keys = [
+                    (total_counts[i], girl_counts[i]) if is_girl else (boy_counts[i], total_counts[i])
+                    for i in range(self.K)
+                ]
+                best_key = min(keys)
+                chosen = 0
+                for _ in range(self.K * 2):
+                    if keys[curr] == best_key:
+                        chosen = curr
+                        if self.K > 1:
+                            if direction == 1:
+                                if curr == self.K - 1:
+                                    direction = -1
+                                else:
+                                    curr += 1
+                            else:
+                                if curr == 0:
+                                    direction = 1
+                                else:
+                                    curr -= 1
+                        break
+                    if self.K > 1:
+                        if direction == 1:
+                            if curr == self.K - 1:
+                                direction = -1
+                            else:
+                                curr += 1
+                        else:
+                            if curr == 0:
+                                direction = 1
+                            else:
+                                curr -= 1
 
-        snake_assign(boys, 0)
-        snake_assign(girls, 1)
+                assignment[self.new_classes[chosen]].append(s['id'])
+                total_counts[chosen] += 1
+                if s.get('gender') == '여':
+                    girl_counts[chosen] += 1
+                else:
+                    boy_counts[chosen] += 1
+
+        balanced_snake_assign(regular_boys, 0, False)
+        balanced_snake_assign(regular_girls, 1 if self.K > 1 else 0, True)
 
         # 2. 제약 조건 최적화 (Simulated Annealing)
         id_to_student = {s['id']: s for s in self.students}
-        student_to_class = {}
-        for c, s_ids in assignment.items():
-            for sid in s_ids:
-                student_to_class[sid] = c
 
         # 쌍생아 관계 그룹 식별 및 가나다순 선순위(Leader) 지정
         twin_groups = []
@@ -434,14 +508,17 @@ class ClassOptimizer:
                         queue.append(other)
 
             if len(group) > 1:
-                group.sort(key=lambda x: x['name'])
+                group.sort(key=lambda x: (0 if x['isSpecial'] else 1, x['name']))
                 twin_groups.append(group)
+
+        avg_weighted = (len(self.students) + total_special) / self.K if self.K else 0
 
         def calculate_energy():
             total_penalty = 0
             class_students = {c: [id_to_student[sid] for sid in assignment[c]] for c in self.new_classes}
 
-            for c, stds in class_students.items():
+            for ci, c in enumerate(self.new_classes):
+                stds = class_students[c]
                 # [하드 제약] 이름 일치(First Name) 중복 검사
                 first_names = [s['firstName'] for s in stds if s['firstName']]
                 dups = len(first_names) - len(set(first_names))
@@ -455,17 +532,20 @@ class ClassOptimizer:
                             if tid in assignment[c] and tid != s['id']:
                                 total_penalty += 1000000
 
+                # [최우선] 특수아동 마지막 반부터 역순 균등 배치 규칙 (쌍생아 규칙보다 우선)
+                special_count = sum(1 for s in stds if s['isSpecial'])
+                total_penalty += abs(special_count - target_spec[ci]) * 5000000
+
                 # [소프트 제약] 남녀 성비 균등
                 m_count = sum(1 for s in stds if s['gender'] == '남')
                 f_count = sum(1 for s in stds if s['gender'] == '여')
                 total_penalty += abs(m_count - f_count) * 1000
 
                 # [소프트 제약] 특수아동 가중 정원 (특수아동은 2명 카운트)
-                special_count = sum(1 for s in stds if s['isSpecial'])
                 weighted_count = len(stds) + special_count
-                total_penalty += abs(weighted_count - (len(self.students) / self.K)) * 5000
+                total_penalty += abs(weighted_count - avg_weighted) * 5000
 
-            # 쌍생아 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
+            # 쌍생아(2인/3인) 배정 규칙 (비고란 균형 분배 제외, 전용 법칙 적용)
             for tg in twin_groups:
                 leader = tg[0]
                 leader_class = None
@@ -483,7 +563,7 @@ class ClassOptimizer:
                     if any(tm['id'] in assignment[cl] for tm in tg):
                         twins_in_class += 1
                 if twins_in_class > 1:
-                    total_penalty += (twins_in_class - 1) * 3000000
+                    total_penalty += (twins_in_class - 1) * 1500000
 
             return total_penalty
 
@@ -493,18 +573,28 @@ class ClassOptimizer:
         iterations = 1500
 
         for it in range(iterations):
-            if current_energy == 0:
+            if current_energy == 0 or self.K < 2:
                 break
 
-            # 무작위로 다른 반의 두 학생 선택하여 스왑 시도 (동일 성별 우선)
+            # 무작위로 다른 반의 두 학생 선택하여 스왑 시도 (특수 여부/동일 성별 우선)
             c1, c2 = random.sample(self.new_classes, 2)
             if not assignment[c1] or not assignment[c2]:
                 continue
 
             sid1 = random.choice(assignment[c1])
             s1 = id_to_student[sid1]
-            candidates2 = [sid for sid in assignment[c2] if id_to_student[sid]['gender'] == s1['gender']]
-            sid2 = random.choice(candidates2) if candidates2 else random.choice(assignment[c2])
+            sid2 = None
+            if s1['isSpecial']:
+                spec_cands = [sid for sid in assignment[c2] if id_to_student[sid]['isSpecial'] and id_to_student[sid]['gender'] == s1['gender']]
+                if not spec_cands:
+                    spec_cands = [sid for sid in assignment[c2] if id_to_student[sid]['isSpecial']]
+                if spec_cands:
+                    sid2 = random.choice(spec_cands)
+            if sid2 is None:
+                candidates2 = [sid for sid in assignment[c2] if id_to_student[sid]['gender'] == s1['gender'] and id_to_student[sid]['isSpecial'] == s1['isSpecial']]
+                if not candidates2:
+                    candidates2 = [sid for sid in assignment[c2] if id_to_student[sid]['gender'] == s1['gender']]
+                sid2 = random.choice(candidates2) if candidates2 else random.choice(assignment[c2])
 
             # 가상 스왑
             assignment[c1].remove(sid1)
@@ -526,7 +616,49 @@ class ClassOptimizer:
 
             temp *= cooling_rate
 
-        # 쌍생아 배정 규칙 확정 강제 (100% 무조건 보장)
+        all_twin_ids = {tm['id'] for tg in twin_groups for tm in tg}
+
+        # 특수아동 마지막 반부터 역순 균등 배치 확정 강제 함수
+        def enforce_special_rules():
+            if not special_students or self.K < 2:
+                return
+            while True:
+                over_idx = next(
+                    (i for i in range(self.K) if sum(1 for sid in assignment[self.new_classes[i]] if id_to_student[sid]['isSpecial']) > target_spec[i]),
+                    None
+                )
+                under_idx = next(
+                    (i for i in range(self.K - 1, -1, -1) if sum(1 for sid in assignment[self.new_classes[i]] if id_to_student[sid]['isSpecial']) < target_spec[i]),
+                    None
+                )
+                if over_idx is None or under_idx is None:
+                    break
+                c_over = self.new_classes[over_idx]
+                c_under = self.new_classes[under_idx]
+                spec_cands = [sid for sid in assignment[c_over] if id_to_student[sid]['isSpecial'] and sid not in all_twin_ids]
+                if not spec_cands:
+                    spec_cands = [sid for sid in assignment[c_over] if id_to_student[sid]['isSpecial']]
+                if not spec_cands:
+                    break
+                move_spec_id = spec_cands[0]
+                spec_std = id_to_student[move_spec_id]
+                reg_cands = [sid for sid in assignment[c_under] if not id_to_student[sid]['isSpecial']]
+                if not reg_cands:
+                    break
+                reg_cands.sort(key=lambda sid: (
+                    1 if sid in all_twin_ids else 0,
+                    1 if id_to_student[sid]['gender'] != spec_std['gender'] else 0,
+                    abs(id_to_student[sid].get('score', 0) - spec_std.get('score', 0))
+                ))
+                swap_reg_id = reg_cands[0]
+                assignment[c_over].remove(move_spec_id)
+                assignment[c_under].remove(swap_reg_id)
+                assignment[c_over].append(swap_reg_id)
+                assignment[c_under].append(move_spec_id)
+
+        enforce_special_rules()
+
+        # 쌍생아(2인/3인) 배정 규칙 확정 강제 (특수아동 우선 보호)
         if twin_groups:
             def get_class_of(sid):
                 for cl in self.new_classes:
@@ -534,20 +666,32 @@ class ClassOptimizer:
                         return cl
                 return None
 
-            all_twin_ids = {tm['id'] for tg in twin_groups for tm in tg}
+            ordered_groups = sorted(
+                twin_groups,
+                key=lambda grp: 0 if any(tm['isSpecial'] for tm in grp) else 1
+            )
 
-            # 1단계: 각 쌍생아 리더가 서로 다른 반에 고루 배정되도록 보장 (한 반에 한 쌍만)
+            # 1단계: 특수아동 포함 그룹을 먼저 등록하여 특수아동 역순 배치 보호
             used_leader_classes = set()
-            for tg in twin_groups:
+            for tg in ordered_groups:
                 leader = tg[0]
                 cur_class = get_class_of(leader['id'])
-                if cur_class in used_leader_classes and len(used_leader_classes) < self.K:
-                    free_classes = [cl for cl in self.new_classes if cl not in used_leader_classes]
+                group_has_special = any(tm['isSpecial'] for tm in tg)
+                if not leader['isSpecial'] and cur_class in used_leader_classes and len(used_leader_classes) < self.K:
+                    ordered_classes = list(reversed(self.new_classes)) if group_has_special else self.new_classes
+                    free_classes = [cl for cl in ordered_classes if cl not in used_leader_classes]
                     if free_classes:
                         free_class = free_classes[0]
-                        cands = [sid for sid in assignment[free_class] if sid not in all_twin_ids and id_to_student[sid]['gender'] == leader['gender']]
+                        cands = [
+                            sid for sid in assignment[free_class]
+                            if sid not in all_twin_ids
+                            and not id_to_student[sid]['isSpecial']
+                        ]
                         if cands:
-                            cands.sort(key=lambda sid: abs(id_to_student[sid].get('score', 0) - leader.get('score', 0)))
+                            cands.sort(key=lambda sid: (
+                                0 if id_to_student[sid]['gender'] == leader['gender'] else 1,
+                                abs(id_to_student[sid].get('score', 0) - leader.get('score', 0))
+                            ))
                             swap_id = cands[0]
                             assignment[cur_class].remove(leader['id'])
                             assignment[free_class].remove(swap_id)
@@ -556,8 +700,8 @@ class ClassOptimizer:
                             cur_class = free_class
                 used_leader_classes.add(cur_class)
 
-            # 2단계: 각 쌍생아의 형제자매를 가나다순 리더 반으로 모이게 이동 (동일 성별 맞교환)
-            for tg in twin_groups:
+            # 2단계: 각 쌍생아/세쌍둥이(2~3명)의 모든 형제자매를 기준 리더 반으로 무조건 모이게 이동
+            for tg in ordered_groups:
                 leader = tg[0]
                 leader_class = get_class_of(leader['id'])
                 if not leader_class:
@@ -566,14 +710,28 @@ class ClassOptimizer:
                     fol_class = get_class_of(follower['id'])
                     if fol_class == leader_class:
                         continue
-                    cands = [sid for sid in assignment[leader_class] if sid not in all_twin_ids and id_to_student[sid]['gender'] == follower['gender']]
+                    cands = [
+                        sid for sid in assignment[leader_class]
+                        if sid not in all_twin_ids
+                        and (follower['isSpecial'] or not id_to_student[sid]['isSpecial'])
+                    ]
                     if cands:
-                        cands.sort(key=lambda sid: abs(id_to_student[sid].get('score', 0) - follower.get('score', 0)))
+                        cands.sort(key=lambda sid: (
+                            1 if (follower['isSpecial'] and not id_to_student[sid]['isSpecial']) else 0,
+                            0 if id_to_student[sid]['gender'] == follower['gender'] else 1,
+                            abs(id_to_student[sid].get('score', 0) - follower.get('score', 0))
+                        ))
                         swap_id = cands[0]
                         assignment[fol_class].remove(follower['id'])
                         assignment[leader_class].remove(swap_id)
                         assignment[fol_class].append(swap_id)
                         assignment[leader_class].append(follower['id'])
+                    elif not follower['isSpecial']:
+                        assignment[fol_class].remove(follower['id'])
+                        assignment[leader_class].append(follower['id'])
+
+        # 특수아동 관련 규칙 최우선 보장 재검증
+        enforce_special_rules()
 
         # 3. 진급반 번호 부여
         result_classes = {}
@@ -935,7 +1093,7 @@ class SmartClassApp(tk.Tk):
                 m_name = names_male[(c_idx - 1) * 5 + (s_idx % 5)]
                 sc_m = 100 - s_idx * 3
                 kor_m = int(sc_m * 0.52)
-                rem_m = remarks_samples[(curr_id) % len(remarks_samples)]
+                rem_m = remarks_samples[((curr_id - 1) // 2) % len(remarks_samples)]
                 if m_name == '최시우' and c_idx == 2:
                     rem_m = '쌍생아 (최하은)'
                 self.raw_records.append({
@@ -955,7 +1113,7 @@ class SmartClassApp(tk.Tk):
                 f_name = names_female[(c_idx - 1) * 5 + (s_idx % 5)]
                 sc_f = 99 - s_idx * 3
                 kor_f = int(sc_f * 0.51)
-                rem_f = remarks_samples[(curr_id + 3) % len(remarks_samples)]
+                rem_f = remarks_samples[((curr_id // 2) + 3) % len(remarks_samples)]
                 if f_name == '최하은' and c_idx == 1:
                     rem_f = '쌍생아 (최시우)'
                 self.raw_records.append({
@@ -1192,7 +1350,7 @@ class SmartClassApp(tk.Tk):
         stats_frame.pack(fill='x', pady=(0, 16))
 
         total_students = len(self.raw_records)
-        total_special = sum(1 for s in self.raw_records if s.get('isSpecial') or '특수' in str(s.get('remarks', '')))
+        total_special = sum(1 for s in self.raw_records if s.get('isSpecial') or is_special_student(s.get('remarks', '')))
         total_male = sum(1 for s in self.raw_records if s.get('gender') == '남')
         total_female = sum(1 for s in self.raw_records if s.get('gender') == '여')
 
@@ -1245,7 +1403,7 @@ class SmartClassApp(tk.Tk):
             stds = self.assignment_result.get(c_name, [])
             m_count = sum(1 for s in stds if s.get('gender') == '남')
             f_count = sum(1 for s in stds if s.get('gender') == '여')
-            special_count = sum(1 for s in stds if s.get('isSpecial') or '특수' in str(s.get('remarks', '')))
+            special_count = sum(1 for s in stds if s.get('isSpecial') or is_special_student(s.get('remarks', '')))
             weighted_count = len(stds) + special_count
             stat_text = f"총원: {len(stds)}명 (남 {m_count}명, 여 {f_count}명) | 가중 인원: {weighted_count}명 (특수 {special_count}명 포함 - 2명 카운트)"
             self.build_class_tree(tab_frame, stds, stat_text)
