@@ -142,6 +142,43 @@ def is_same_class_remark(remark_text):
 def parse_same_class_requests(remark_text):
     return _extract_target_names(remark_text, SAME_CLASS_KEYWORDS, False)
 
+def parse_general_remark_tags(remark_text):
+    if not remark_text:
+        return []
+    clauses = []
+    cur = []
+    depth = 0
+    for ch in str(remark_text):
+        if ch in '([':
+            depth += 1
+        elif ch in ')]' and depth > 0:
+            depth -= 1
+        if depth == 0 and ch in ',;':
+            part = ''.join(cur).strip()
+            if part:
+                clauses.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        part = ''.join(cur).strip()
+        if part:
+            clauses.append(part)
+
+    tags = []
+    for raw in clauses:
+        t = raw.strip()
+        if not t:
+            continue
+        if is_special_student(t) or is_twin_remark(t) or is_same_class_remark(t):
+            continue
+        if re.match(r'^분리', t) or '분리요청' in t:
+            continue
+        clean = re.sub(r'\([^)]*\)', '', t).strip() or t
+        if clean not in tags:
+            tags.append(clean)
+    return tags
+
 def parse_remark_tags(remark_text):
     if not remark_text:
         return []
@@ -603,9 +640,22 @@ class ClassOptimizer:
 
         avg_weighted = (len(self.students) + total_special) / self.K if self.K else 0
 
+        student_general_tags = {s['id']: parse_general_remark_tags(s.get('remarks', '')) for s in self.students}
+        global_tag_totals = defaultdict(int)
+        total_gen_rem_students = 0
+        for sid, gt in student_general_tags.items():
+            if gt:
+                total_gen_rem_students += 1
+            for t in gt:
+                global_tag_totals[t] += 1
+        balanced_tags = list(global_tag_totals.keys())
+        avg_gen_rem = (total_gen_rem_students / self.K) if self.K else 0
+        global_avg_score = (sum(s.get('score', 0) for s in self.students) / len(self.students)) if self.students else 0
+
         def calculate_energy():
             total_penalty = 0
             class_students = {c: [id_to_student[sid] for sid in assignment[c]] for c in self.new_classes}
+            class_tag_maps = []
 
             for ci, c in enumerate(self.new_classes):
                 stds = class_students[c]
@@ -634,6 +684,27 @@ class ClassOptimizer:
                 # [소프트 제약] 특수아동 가중 정원 (특수아동은 2명 카운트)
                 weighted_count = len(stds) + special_count
                 total_penalty += abs(weighted_count - avg_weighted) * 5000
+
+                # 일반 비고 특이사항 분포 및 성적 균등
+                t_map = defaultdict(int)
+                gen_cnt = 0
+                score_sum = 0
+                for s in stds:
+                    gt = student_general_tags[s['id']]
+                    if gt:
+                        gen_cnt += 1
+                    for t in gt:
+                        t_map[t] += 1
+                    score_sum += s.get('score', 0)
+                class_tag_maps.append(t_map)
+                total_penalty += ((gen_cnt - avg_gen_rem) ** 2) * 12000
+                if stds:
+                    total_penalty += (((score_sum / len(stds)) - global_avg_score) ** 2) * 50
+
+            for tag in balanced_tags:
+                mean_t = global_tag_totals[tag] / self.K
+                for ci in range(self.K):
+                    total_penalty += ((class_tag_maps[ci][tag] - mean_t) ** 2) * 20000
 
             # 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙
             for grp in same_class_groups:
@@ -664,9 +735,9 @@ class ClassOptimizer:
             return total_penalty
 
         current_energy = calculate_energy()
-        temp = 100.0
-        cooling_rate = 0.99
-        iterations = 1500
+        temp = 25000.0
+        cooling_rate = 0.997
+        iterations = 3500
 
         for it in range(iterations):
             if current_energy == 0 or self.K < 2:
@@ -832,6 +903,86 @@ class ClassOptimizer:
 
         # 특수아동 관련 규칙 최우선 보장 재검증
         enforce_special_rules()
+
+        # 비고란 특이사항 항목별 + 총 보유 인원 확정 균등 분산 패스
+        if self.K >= 2 and total_gen_rem_students > 0:
+            def calc_tag_cost():
+                cost = 0
+                t_counts = []
+                for cl in self.new_classes:
+                    ids = assignment[cl]
+                    tm = defaultdict(int)
+                    gen_cnt = 0
+                    score_sum = 0
+                    for sid in ids:
+                        gt = student_general_tags[sid]
+                        if gt:
+                            gen_cnt += 1
+                        for t in gt:
+                            tm[t] += 1
+                        score_sum += id_to_student[sid].get('score', 0)
+                    t_counts.append(tm)
+                    cost += ((gen_cnt - avg_gen_rem) ** 2) * 12000
+                    if ids:
+                        cost += (((score_sum / len(ids)) - global_avg_score) ** 2) * 50
+                for tag in balanced_tags:
+                    mean_t = global_tag_totals[tag] / self.K
+                    for ci in range(self.K):
+                        cost += ((t_counts[ci][tag] - mean_t) ** 2) * 20000
+                return cost
+
+            def can_place_no_conflict(std_id, target_class, leaving_id):
+                st = id_to_student[std_id]
+                for oid in assignment[target_class]:
+                    if oid == std_id or oid == leaving_id:
+                        continue
+                    o = id_to_student[oid]
+                    if st['firstName'] and o['firstName'] == st['firstName']:
+                        return False
+                    if o['name'] in st['separateFrom'] or st['name'] in o['separateFrom']:
+                        return False
+                return True
+
+            cur_tag_cost = calc_tag_cost()
+            for _ in range(80):
+                best_swap = None
+                best_new_cost = cur_tag_cost - 1e-6
+                for ci in range(self.K):
+                    c_a = self.new_classes[ci]
+                    for sid_a in list(assignment[c_a]):
+                        std_a = id_to_student[sid_a]
+                        if std_a['isSpecial'] or sid_a in all_group_ids or not student_general_tags[sid_a]:
+                            continue
+                        for cj in range(self.K):
+                            if ci == cj:
+                                continue
+                            c_b = self.new_classes[cj]
+                            for sid_b in list(assignment[c_b]):
+                                std_b = id_to_student[sid_b]
+                                if std_b['isSpecial'] or sid_b in all_group_ids or std_b['gender'] != std_a['gender']:
+                                    continue
+                                if not can_place_no_conflict(sid_a, c_b, sid_b) or not can_place_no_conflict(sid_b, c_a, sid_a):
+                                    continue
+                                assignment[c_a].remove(sid_a)
+                                assignment[c_b].remove(sid_b)
+                                assignment[c_a].append(sid_b)
+                                assignment[c_b].append(sid_a)
+                                cand_cost = calc_tag_cost()
+                                assignment[c_a].remove(sid_b)
+                                assignment[c_b].remove(sid_a)
+                                assignment[c_a].append(sid_a)
+                                assignment[c_b].append(sid_b)
+                                if cand_cost < best_new_cost:
+                                    best_new_cost = cand_cost
+                                    best_swap = (c_a, c_b, sid_a, sid_b)
+                if not best_swap:
+                    break
+                c_a, c_b, sid_a, sid_b = best_swap
+                assignment[c_a].remove(sid_a)
+                assignment[c_b].remove(sid_b)
+                assignment[c_a].append(sid_b)
+                assignment[c_b].append(sid_a)
+                cur_tag_cost = best_new_cost
 
         # 3. 진급반 번호 부여
         result_classes = {}

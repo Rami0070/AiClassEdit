@@ -204,6 +204,50 @@ namespace SmartClassAssigner
             }
             return false;
         }
+
+        public static List<string> ParseGeneralRemarkTags(string remarks)
+        {
+            List<string> tags = new List<string>();
+            if (string.IsNullOrEmpty(remarks)) return tags;
+
+            // 괄호 밖의 쉼표/세미콜론으로 항목 분리
+            List<string> clauses = new List<string>();
+            StringBuilder sb = new StringBuilder();
+            int depth = 0;
+            foreach (char ch in remarks)
+            {
+                if (ch == '(' || ch == '[') depth++;
+                else if ((ch == ')' || ch == ']') && depth > 0) depth--;
+                if (depth == 0 && (ch == ',' || ch == ';'))
+                {
+                    string c = sb.ToString().Trim();
+                    if (!string.IsNullOrEmpty(c)) clauses.Add(c);
+                    sb.Length = 0;
+                }
+                else sb.Append(ch);
+            }
+            if (sb.Length > 0)
+            {
+                string last = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(last)) clauses.Add(last);
+            }
+
+            foreach (string raw in clauses)
+            {
+                string t = raw.Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                // 특수아동, 쌍생아/다태아, 같은반/동반요청, 분리요청은 전용 규칙에서 별도 처리하므로 일반 비고 균등 분배에서 제외
+                if (IsSpecialStudent(t)) continue;
+                if (IsTwinRemark(t)) continue;
+                if (IsSameClassRemark(t)) continue;
+                if (Regex.IsMatch(t, @"^분리") || t.Contains("분리요청")) continue;
+
+                string clean = Regex.Replace(t, @"\([^)]*\)", "").Trim();
+                if (string.IsNullOrEmpty(clean)) clean = t;
+                if (!tags.Contains(clean)) tags.Add(clean);
+            }
+            return tags;
+        }
     }
 
     // =========================================================
@@ -1903,21 +1947,55 @@ namespace SmartClassAssigner
 
             double avgWeighted = K > 0 ? ((double)(students.Count + totalSpecial) / K) : 0;
 
+            // 일반 비고 특이사항 태그 사전 구축 (쌍생아, 같은반/동반, 특수아동, 분리요청 제외)
+            Dictionary<string, List<string>> studentGeneralTags = new Dictionary<string, List<string>>();
+            Dictionary<string, int> globalTagTotals = new Dictionary<string, int>();
+            int totalGeneralRemarkStudents = 0;
+            double totalScoreAll = 0;
+            foreach (var s in students)
+            {
+                var gTags = NameParser.ParseGeneralRemarkTags(s.Remarks);
+                studentGeneralTags[s.Id] = gTags;
+                if (gTags.Count > 0) totalGeneralRemarkStudents++;
+                foreach (var t in gTags)
+                {
+                    if (!globalTagTotals.ContainsKey(t)) globalTagTotals[t] = 0;
+                    globalTagTotals[t]++;
+                }
+                totalScoreAll += s.Score;
+            }
+            List<string> balancedTags = new List<string>(globalTagTotals.Keys);
+            double avgGenRemPerClass = K > 0 ? ((double)totalGeneralRemarkStudents / K) : 0;
+            double globalAvgScore = students.Count > 0 ? (totalScoreAll / students.Count) : 0;
+
             Func<double> calcEnergy = () =>
             {
                 double penalty = 0;
+                Dictionary<string, int>[] classTagMaps = new Dictionary<string, int>[K];
                 for (int ci = 0; ci < K; ci++)
                 {
                     string c = newClasses[ci];
                     List<string> ids = assignment[c];
                     HashSet<string> seenFirstNames = new HashSet<string>();
-                    int mCount = 0, fCount = 0, specCount = 0;
+                    int mCount = 0, fCount = 0, specCount = 0, genRemCount = 0;
+                    double classScoreSum = 0;
+                    var tagMap = new Dictionary<string, int>();
+                    classTagMaps[ci] = tagMap;
 
                     foreach (var id in ids)
                     {
                         var s = idMap[id];
                         if (s.Gender == "여") fCount++; else mCount++;
                         if (s.IsSpecial) specCount++;
+                        classScoreSum += s.Score;
+
+                        var gTags = studentGeneralTags[id];
+                        if (gTags.Count > 0) genRemCount++;
+                        foreach (var t in gTags)
+                        {
+                            if (!tagMap.ContainsKey(t)) tagMap[t] = 0;
+                            tagMap[t]++;
+                        }
 
                         // 이름 중복 검사
                         if (!string.IsNullOrEmpty(s.FirstName))
@@ -1949,6 +2027,25 @@ namespace SmartClassAssigner
                     // 특수아동 가중 인원 균등
                     int weighted = ids.Count + specCount;
                     penalty += Math.Abs(weighted - avgWeighted) * 5000;
+                    // 일반 비고 보유 학생 총량 균등
+                    penalty += Math.Pow(genRemCount - avgGenRemPerClass, 2) * 12000;
+                    // 성적 평균 균등
+                    if (ids.Count > 0)
+                    {
+                        double cAvg = classScoreSum / ids.Count;
+                        penalty += Math.Pow(cAvg - globalAvgScore, 2) * 50;
+                    }
+                }
+
+                // 비고란 세부 특이사항 항목별 반 간 균등 분산
+                foreach (var tag in balancedTags)
+                {
+                    double meanTag = (double)globalTagTotals[tag] / K;
+                    for (int ci = 0; ci < K; ci++)
+                    {
+                        int cnt = classTagMaps[ci].ContainsKey(tag) ? classTagMaps[ci][tag] : 0;
+                        penalty += Math.Pow(cnt - meanTag, 2) * 20000;
+                    }
                 }
 
                 // 쌍생아(2인/3인) 및 같은반/동반 요청 배정 규칙
@@ -1997,10 +2094,10 @@ namespace SmartClassAssigner
             };
 
             double currentEnergy = calcEnergy();
-            double temp = 100.0;
-            double cooling = 0.99;
+            double temp = 25000.0;
+            double cooling = 0.997;
 
-            for (int it = 0; it < 1500; it++)
+            for (int it = 0; it < 3500; it++)
             {
                 if (currentEnergy == 0) break;
                 if (K < 2) break;
@@ -2377,6 +2474,123 @@ namespace SmartClassAssigner
                     }
                 }
                 if (!improved) break;
+            }
+
+            // 비고란 특이사항 항목별 + 총 보유 인원 확정 균등 분산 패스 (하드 제약/성비/정원 100% 보존)
+            if (K >= 2 && totalGeneralRemarkStudents > 0)
+            {
+                Func<double> calcTagBalanceCost = () =>
+                {
+                    double cost = 0;
+                    Dictionary<string, int>[] tagCounts = new Dictionary<string, int>[K];
+                    for (int ci = 0; ci < K; ci++)
+                    {
+                        var ids = assignment[newClasses[ci]];
+                        var tm = new Dictionary<string, int>();
+                        tagCounts[ci] = tm;
+                        int genCnt = 0;
+                        double scoreSum = 0;
+                        foreach (var id in ids)
+                        {
+                            var gt = studentGeneralTags[id];
+                            if (gt.Count > 0) genCnt++;
+                            foreach (var t in gt)
+                            {
+                                if (!tm.ContainsKey(t)) tm[t] = 0;
+                                tm[t]++;
+                            }
+                            scoreSum += idMap[id].Score;
+                        }
+                        cost += Math.Pow(genCnt - avgGenRemPerClass, 2) * 12000;
+                        if (ids.Count > 0)
+                        {
+                            cost += Math.Pow((scoreSum / ids.Count) - globalAvgScore, 2) * 50;
+                        }
+                    }
+                    foreach (var tag in balancedTags)
+                    {
+                        double meanT = (double)globalTagTotals[tag] / K;
+                        for (int ci = 0; ci < K; ci++)
+                        {
+                            int cnt = tagCounts[ci].ContainsKey(tag) ? tagCounts[ci][tag] : 0;
+                            cost += Math.Pow(cnt - meanT, 2) * 20000;
+                        }
+                    }
+                    return cost;
+                };
+
+                Func<string, string, string, bool> canPlaceWithoutNewConflict = (stdId, targetClass, leavingId) =>
+                {
+                    var st = idMap[stdId];
+                    foreach (var otherId in assignment[targetClass])
+                    {
+                        if (otherId == stdId || otherId == leavingId) continue;
+                        var o = idMap[otherId];
+                        if (!string.IsNullOrEmpty(st.FirstName) && o.FirstName == st.FirstName) return false;
+                        if (st.SeparateFromNames.Contains(o.Name) || o.SeparateFromNames.Contains(st.Name)) return false;
+                    }
+                    return true;
+                };
+
+                double curTagCost = calcTagBalanceCost();
+                for (int pass = 0; pass < 80; pass++)
+                {
+                    string bestCA = null, bestCB = null, bestA = null, bestB = null;
+                    double bestNewCost = curTagCost - 1e-6;
+
+                    for (int ci = 0; ci < K; ci++)
+                    {
+                        string cA = newClasses[ci];
+                        var listA = assignment[cA];
+                        for (int idxA = 0; idxA < listA.Count; idxA++)
+                        {
+                            string sidA = listA[idxA];
+                            var stdA = idMap[sidA];
+                            if (stdA.IsSpecial || allGroupIds.Contains(sidA)) continue;
+                            if (studentGeneralTags[sidA].Count == 0) continue;
+
+                            for (int cj = 0; cj < K; cj++)
+                            {
+                                if (ci == cj) continue;
+                                string cB = newClasses[cj];
+                                var listB = assignment[cB];
+
+                                for (int idxB = 0; idxB < listB.Count; idxB++)
+                                {
+                                    string sidB = listB[idxB];
+                                    var stdB = idMap[sidB];
+                                    if (stdB.IsSpecial || allGroupIds.Contains(sidB)) continue;
+                                    if (stdB.Gender != stdA.Gender) continue;
+                                    if (!canPlaceWithoutNewConflict(sidA, cB, sidB)) continue;
+                                    if (!canPlaceWithoutNewConflict(sidB, cA, sidA)) continue;
+
+                                    // 제자리 가상 교환 (컬렉션 길이 불변)
+                                    listA[idxA] = sidB;
+                                    listB[idxB] = sidA;
+
+                                    double candCost = calcTagBalanceCost();
+
+                                    // 복원
+                                    listA[idxA] = sidA;
+                                    listB[idxB] = sidB;
+
+                                    if (candCost < bestNewCost)
+                                    {
+                                        bestNewCost = candCost;
+                                        bestCA = cA; bestCB = cB; bestA = sidA; bestB = sidB;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestA == null) break;
+                    assignment[bestCA].Remove(bestA);
+                    assignment[bestCB].Remove(bestB);
+                    assignment[bestCA].Add(bestB);
+                    assignment[bestCB].Add(bestA);
+                    curTagCost = bestNewCost;
+                }
             }
 
             // 3. 번호 부여
