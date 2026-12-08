@@ -203,8 +203,8 @@
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef } = React;
 
-    const UPLOAD_STANDARD_HEADERS = ['반', '번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'];
-    const RESULT_STANDARD_HEADERS = ['반', '번호', '이름', '성별', '석차', '진급반', '번호', '비고'];
+    const UPLOAD_STANDARD_HEADERS = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'];
+    const RESULT_STANDARD_HEADERS = ['반(이전반)', '번호(이전반 번호)', '이름', '성별', '국어', '수학', '합계', '석차', '진급반', '번호', '비고'];
 
     const COMPOUND_SURNAMES = ['남궁', '제갈', '황보', '독고', '사공', '선우', '서문', '동방', '망절', '무본'];
 
@@ -227,60 +227,165 @@
       };
     }
 
-    const SPECIAL_KEYWORDS = ['특수', '특수반', '특수아동', '특수교육', '도움반', '장애', '특수학급'];
+    const SPECIAL_KEYWORDS = [
+      '특수', '특수아', '특수반', '특수아동', '특수교육', '특수학급',
+      '특수학', '특교', '특아',
+      '도움반', '도움실', '도움학급', '도움아동', '도움학생',
+      '통합반', '통합학급', '통합아동', '통합학생', '통합교육', '통합지원', '통합대상',
+      '장애', '자폐', '발달지연', '경계성지능', '경계선지능'
+    ];
+    const TWIN_KEYWORDS = ['쌍생아', '쌍둥이', '쌍동이', '세쌍둥이', '네쌍둥이', '다태아'];
 
-    function parseSeparationRequests(rawRemarks) {
+    function isSpecialRemark(text) {
+      const clean = String(text || '').replace(/\s+/g, '');
+      if (!clean) return false;
+      return SPECIAL_KEYWORDS.some(kw => clean.includes(kw));
+    }
+
+    function isTwinRemark(text) {
+      const clean = String(text || '').replace(/\s+/g, '');
+      if (!clean) return false;
+      return TWIN_KEYWORDS.some(kw => clean.includes(kw));
+    }
+
+    function isSameClassRemark(text) {
+      const raw = String(text || '');
+      const clean = raw.replace(/\s+/g, '');
+      if (!clean) return false;
+      if (isTwinRemark(clean)) return true;
+      if (clean.includes('비동반')) return false;
+      return clean.includes('같은반') || clean.includes('동반요청') || clean.includes('동반배정') || clean.includes('합반') || /(?:^|[,;/|\s])동반(?:[\(\[\{:\s]|$)/.test(raw);
+    }
+
+    function splitTargetNames(rawChunk) {
+      if (!rawChunk) return [];
+      const stopWords = new Set(['요청', '대상', '자', '학생', '희망', '요망', '원함', '부탁', '금지', '및', '와', '과', '랑', '이랑']);
+      const result = [];
+      const primaryParts = String(rawChunk).split(/[,/·&\+;|\n\r]+/);
+      for (const part of primaryParts) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const hasHangul = /[가-힣]/.test(trimmed);
+        const subParts = hasHangul ? trimmed.split(/\s+/) : [trimmed];
+        for (const sub of subParts) {
+          const name = sub.replace(/[\(\)\[\]\{\}:'"`]/g, '').trim();
+          if (!name || stopWords.has(name)) continue;
+          if (!result.includes(name)) result.push(name);
+        }
+      }
+      return result;
+    }
+
+    function extractKeywordTargetNames(rawRemarks, keywordPattern) {
       if (!rawRemarks) return [];
       const str = String(rawRemarks).trim();
       if (!str) return [];
 
       const targets = [];
-      const regexParen = /분리(?:요청)?\s*[\(\[\{]\s*([가-힣a-zA-Z0-9]+)\s*[\)\]\}]/g;
+      const addAll = (list) => {
+        for (const n of list) {
+          if (n && !targets.includes(n)) targets.push(n);
+        }
+      };
+
+      const parenRegex = new RegExp(`(?:${keywordPattern})(?:\\s*(?:요청|배정|희망|아동|학생|들))?\\s*[\\(\\[\\{]([^\\)\\]\\}]+)[\\)\\]\\}]`, 'gi');
       let match;
-      while ((match = regexParen.exec(str)) !== null) {
-        const name = match[1].trim();
-        if (name && !targets.includes(name)) targets.push(name);
+      while ((match = parenRegex.exec(str)) !== null) {
+        addAll(splitTargetNames(match[1]));
       }
 
-      const regexColon = /분리(?:요청)?\s*[:\-\s]\s*([가-힣a-zA-Z0-9]+)/g;
-      while ((match = regexColon.exec(str)) !== null) {
-        const name = match[1].trim();
-        if (name && !['요청', '대상', '자', '학생'].includes(name) && !targets.includes(name)) {
-          targets.push(name);
+      const colonRegex = new RegExp(`(?:${keywordPattern})(?:\\s*(?:요청|배정|희망))?\\s*[:\\-]\\s*([^,;\\n\\r\\)\\]]+)`, 'gi');
+      while ((match = colonRegex.exec(str)) !== null) {
+        addAll(splitTargetNames(match[1]));
+      }
+
+      const spaceRegex = new RegExp(`(?:${keywordPattern})(?:\\s*(?:요청|배정|희망))?\\s+([가-힣a-zA-Z0-9]{2,10})`, 'gi');
+      while ((match = spaceRegex.exec(str)) !== null) {
+        const cand = match[1].trim();
+        if (!['요청', '대상', '자', '학생', '희망', '금지', '배정'].includes(cand) && !targets.includes(cand)) {
+          targets.push(cand);
         }
       }
       return targets;
     }
 
+    function parseSeparationRequests(rawRemarks) {
+      return extractKeywordTargetNames(rawRemarks, '분리');
+    }
+
+    function parseTwinRequests(rawRemarks) {
+      return extractKeywordTargetNames(rawRemarks, '쌍생아|쌍둥이|쌍동이|세쌍둥이|네쌍둥이|다태아');
+    }
+
+    function parseSameClassRequests(rawRemarks) {
+      const str = String(rawRemarks || '');
+      if (str.replace(/\s+/g, '').includes('비동반')) return [];
+      return extractKeywordTargetNames(str, '같은\\s*반|동반|합반');
+    }
+
+    function splitTopLevelClauses(str) {
+      const clauses = [];
+      let current = '';
+      let depth = 0;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === '(' || ch === '[' || ch === '{') {
+          depth++;
+          current += ch;
+        } else if (ch === ')' || ch === ']' || ch === '}') {
+          depth = Math.max(0, depth - 1);
+          current += ch;
+        } else if (depth === 0 && (ch === ',' || ch === ';' || ch === '|' || ch === '\n' || ch === '\r')) {
+          const t = current.trim();
+          if (t) clauses.push(t);
+          current = '';
+        } else {
+          current += ch;
+        }
+      }
+      const last = current.trim();
+      if (last) clauses.push(last);
+      return clauses;
+    }
+
     function parseRemarks(rawRemarks) {
-      if (!rawRemarks) return { tags: [], isSpecialChild: false, separateFromNames: [] };
+      if (!rawRemarks) return { tags: [], generalTags: [], isSpecialChild: false, separateFromNames: [], twinNames: [], sameClassNames: [] };
       const str = String(rawRemarks).trim();
-      if (!str) return { tags: [], isSpecialChild: false, separateFromNames: [] };
+      if (!str || str === '-' || str === '없음' || str === '해당없음') {
+        return { tags: [], generalTags: [], isSpecialChild: false, separateFromNames: [], twinNames: [], sameClassNames: [] };
+      }
 
       const separateFromNames = parseSeparationRequests(str);
-      const rawTokens = str.split(/[,;/|\n\r]+/).map(t => t.trim()).filter(Boolean);
-      const tags = [];
-      let isSpecialChild = false;
+      const twinNames = parseTwinRequests(str);
+      const sameClassOnlyNames = parseSameClassRequests(str);
+      const sameClassNames = [...twinNames];
+      for (const n of sameClassOnlyNames) {
+        if (!sameClassNames.includes(n)) sameClassNames.push(n);
+      }
 
-      for (const token of rawTokens) {
-        if (token.includes('분리')) {
-          if (!tags.includes(token)) tags.push(token);
+      const clauses = splitTopLevelClauses(str);
+      const tags = [];
+      const generalTags = [];
+      let isSpecialChild = isSpecialRemark(str);
+
+      for (const clause of clauses) {
+        if (!clause || clause === '-' || clause === '없음' || clause === '해당없음') continue;
+        if (!tags.includes(clause)) tags.push(clause);
+
+        if (isSpecialRemark(clause)) {
+          isSpecialChild = true;
+          continue;
+        }
+        if (isTwinRemark(clause) || isSameClassRemark(clause) || clause.includes('분리')) {
           continue;
         }
 
-        const subTokens = token.split(/\s+/).filter(Boolean);
-        for (const sub of subTokens) {
-          const cleanSub = sub.replace(/[()\[\]{}]/g, '').trim();
-          if (!cleanSub) continue;
-          if (SPECIAL_KEYWORDS.some(kw => cleanSub.includes(kw))) {
-            isSpecialChild = true;
-          }
-          if (!tags.includes(cleanSub)) {
-            tags.push(cleanSub);
-          }
+        const normTag = clause.replace(/\([^\)]*\)|\[[^\]]*\]|\{[^\}]*\}/g, '').replace(/\s+/g, ' ').trim() || clause;
+        if (normTag && !generalTags.includes(normTag)) {
+          generalTags.push(normTag);
         }
       }
-      return { tags, isSpecialChild, separateFromNames };
+      return { tags, generalTags, isSpecialChild, separateFromNames, twinNames, sameClassNames };
     }
 
     // ==========================================
@@ -291,6 +396,7 @@
       '특수아동': { badgeBg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300', cellBg: 'bg-blue-50/70', hexBg: 'BFDBFE', hexText: '1E40AF' },
       '특수반': { badgeBg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300', cellBg: 'bg-blue-50/70', hexBg: 'BFDBFE', hexText: '1E40AF' },
       '특수': { badgeBg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300', cellBg: 'bg-blue-50/70', hexBg: 'BFDBFE', hexText: '1E40AF' },
+      '쌍생아': { badgeBg: 'bg-teal-100', text: 'text-teal-800', border: 'border-teal-300', cellBg: 'bg-teal-50/70', hexBg: 'CCFBF1', hexText: '115E59' },
       '다문화': { badgeBg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300', cellBg: 'bg-amber-50/70', hexBg: 'FEF08A', hexText: '854D0E' },
       '학습부진': { badgeBg: 'bg-orange-100', text: 'text-orange-800', border: 'border-orange-300', cellBg: 'bg-orange-50/70', hexBg: 'FED7AA', hexText: '9A3412' },
       '운동부': { badgeBg: 'bg-emerald-100', text: 'text-emerald-800', border: 'border-emerald-300', cellBg: 'bg-emerald-50/70', hexBg: 'BBF7D0', hexText: '166534' },
@@ -308,7 +414,8 @@
     function getTagStyle(tag) {
       const clean = String(tag || '').replace(/[\s\(\)\[\]\{\}:]/g, '');
       if (clean.includes('생활지도')) return TAG_COLOR_PALETTE['생활지도'];
-      if (clean.includes('특수')) return TAG_COLOR_PALETTE['특수아동'];
+      if (isSpecialRemark(clean)) return TAG_COLOR_PALETTE['특수아동'];
+      if (isTwinRemark(clean) || isSameClassRemark(tag)) return TAG_COLOR_PALETTE['쌍생아'];
       if (clean.includes('다문화')) return TAG_COLOR_PALETTE['다문화'];
       if (clean.includes('학습부진')) return TAG_COLOR_PALETTE['학습부진'];
       if (clean.includes('운동부')) return TAG_COLOR_PALETTE['운동부'];
@@ -327,7 +434,8 @@
       for (const t of tags) {
         if (t.includes('생활지도')) return 'bg-rose-50/70';
         if (t.includes('분리')) return 'bg-purple-50/70';
-        if (t.includes('특수')) return 'bg-blue-50/70';
+        if (isSpecialRemark(t)) return 'bg-blue-50/70';
+        if (isTwinRemark(t) || isSameClassRemark(t)) return 'bg-teal-50/70';
         if (t.includes('다문화')) return 'bg-amber-50/70';
         if (t.includes('학습부진')) return 'bg-orange-50/70';
       }
@@ -341,7 +449,8 @@
       if (!str || str === '-' || str === '없음' || str === '해당없음') return null;
 
       if (str.includes('생활지도')) return { bgRgb: 'FFD1D5', textRgb: '9F1239' }; // 빨강 (Rose/Red)
-      if (str.includes('특수')) return { bgRgb: 'BFDBFE', textRgb: '1E40AF' };     // 파랑 (Sky Blue)
+      if (isSpecialRemark(str)) return { bgRgb: 'BFDBFE', textRgb: '1E40AF' };     // 파랑 (Sky Blue)
+      if (isTwinRemark(str) || isSameClassRemark(str)) return { bgRgb: 'CCFBF1', textRgb: '115E59' }; // 청록 (Teal)
       if (str.includes('다문화')) return { bgRgb: 'FEF08A', textRgb: '854D0E' };   // 노랑 (Amber/Yellow)
       if (str.includes('학습부진')) return { bgRgb: 'FED7AA', textRgb: '9A3412' }; // 주황 (Orange)
       if (str.includes('운동부')) return { bgRgb: 'BBF7D0', textRgb: '166534' };   // 초록 (Emerald/Green)
@@ -378,7 +487,7 @@
         if (val === '진급반') {
           targetClassColIdx = C;
         }
-        if (val === '번호' && C > 2) {
+        if ((val === '번호' || val.includes('새번호')) && C > 2) {
           newNumberColIdx = C;
         }
         if (val.includes('실제 학생 수') || val.includes('통계') || val.includes('가중 학생 수')) {
@@ -395,8 +504,10 @@
           else if (headerName.includes('성비') || headerName.includes('충돌') || headerName.includes('위반')) cols.push({ wch: 16 });
           else cols.push({ wch: 14 });
         } else {
-          if (C === remarksColIdx) cols.push({ wch: 34 });
+          if (C === remarksColIdx) cols.push({ wch: 36 });
           else if (headerName === '이름') cols.push({ wch: 14 });
+          else if (headerName.includes('이전반 번호')) cols.push({ wch: 15 });
+          else if (headerName.includes('이전반')) cols.push({ wch: 12 });
           else if (headerName === '진급반') cols.push({ wch: 12 });
           else if (headerName === '번호') cols.push({ wch: 9 });
           else if (headerName === '성별' || headerName === '반') cols.push({ wch: 9 });
@@ -634,7 +745,7 @@
 
         const rank = parseInt(String(r.rank || '0'), 10) || 0;
         const rawRemarks = String(r.remarks || '');
-        const { tags, isSpecialChild, separateFromNames } = parseRemarks(rawRemarks);
+        const { tags, generalTags, isSpecialChild, separateFromNames, twinNames, sameClassNames } = parseRemarks(rawRemarks);
 
         return {
           id: r.id || `std_${idx + 1}_${Math.random().toString(36).substring(2, 7)}`,
@@ -652,8 +763,11 @@
           score: total > 0 ? total : (rank > 0 ? -rank : 0),
           rawRemarks,
           tags,
+          generalTags,
           isSpecialChild,
           separateFromNames,
+          twinNames,
+          sameClassNames,
           assignedClass: String(r.targetClass || '').trim() || undefined
         };
       });
@@ -670,6 +784,83 @@
         ...s,
         rankScore: scoreType === 'score' ? -s.totalScore : s.rank
       }));
+    }
+
+    function buildSameClassGroups(students) {
+      const normName = (n) => String(n || '').replace(/\s+/g, '').trim();
+      const adj = new Map();
+      for (const s of students) adj.set(s.id, new Set());
+
+      for (const s of students) {
+        const targets = s.sameClassNames || [];
+        if (!targets.length) continue;
+        for (const tName of targets) {
+          const nt = normName(tName);
+          if (!nt) continue;
+          const matches = students.filter(other => other.id !== s.id && normName(other.name) === nt);
+          for (const m of matches) {
+            adj.get(s.id).add(m.id);
+            adj.get(m.id).add(s.id);
+          }
+        }
+      }
+
+      const byId = new Map(students.map(s => [s.id, s]));
+      const visited = new Set();
+      const groups = [];
+      const groupByStudentId = new Map();
+
+      for (const s of students) {
+        if (visited.has(s.id) || adj.get(s.id).size === 0) continue;
+        const queue = [s.id];
+        visited.add(s.id);
+        const memberIds = [];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          memberIds.push(cur);
+          for (const nxt of adj.get(cur)) {
+            if (!visited.has(nxt)) {
+              visited.add(nxt);
+              queue.push(nxt);
+            }
+          }
+        }
+        if (memberIds.length < 2) continue;
+
+        const members = memberIds.map(id => byId.get(id)).filter(Boolean);
+        members.sort((a, b) => {
+          const specDiff = (b.isSpecialChild ? 1 : 0) - (a.isSpecialChild ? 1 : 0);
+          if (specDiff !== 0) return specDiff;
+          return a.name.localeCompare(b.name, 'ko');
+        });
+
+        const isTwin = members.some(m => isTwinRemark(m.rawRemarks) || (m.twinNames && m.twinNames.length > 0));
+        const hasSpecial = members.some(m => m.isSpecialChild);
+        const groupObj = {
+          groupIdx: groups.length,
+          members,
+          leader: members[0],
+          isTwin,
+          hasSpecial
+        };
+        groups.push(groupObj);
+        for (const m of members) {
+          groupByStudentId.set(m.id, groupObj);
+        }
+      }
+
+      return { groups, groupByStudentId };
+    }
+
+    function computeTargetSpecialCounts(students, K) {
+      const totalSpecial = students.filter(s => s.isSpecialChild).length;
+      const base = Math.floor(totalSpecial / K);
+      const rem = totalSpecial % K;
+      const counts = new Array(K).fill(base);
+      for (let i = 0; i < K; i++) {
+        if (i >= K - rem) counts[i] = base + 1;
+      }
+      return counts;
     }
 
     function assignClassNumbers(students, mode = 'name_all') {
@@ -713,14 +904,79 @@
       return [...boys, ...girls].sort((a, b) => (a.assignedNumber || 0) - (b.assignedNumber || 0));
     }
 
-    function initialSnakeDraft(students, newClassNames, prevClassNames) {
+    function initialSnakeDraft(students, newClassNames, prevClassNames, sameClassInfo = null) {
       const K = newClassNames.length;
       if (K === 0) return new Map();
 
+      const info = sameClassInfo || buildSameClassGroups(students);
+      const { groups: sameClassGroups, groupByStudentId } = info;
       const assignment = new Map();
       newClassNames.forEach(name => assignment.set(name, []));
+      const assignedIds = new Set();
 
-      // 학생들에게 실제로 존재하는 기존 반 목록
+      const placeStudent = (s, className) => {
+        if (assignedIds.has(s.id)) return;
+        s.assignedClass = className;
+        assignment.get(className).push(s);
+        assignedIds.add(s.id);
+      };
+
+      // 1순위: 특수아동 학생 마지막 반부터 역순으로 1명씩 균등 배치 (+ 특수아동이 속한 동반/쌍둥이 그룹도 함께 배치)
+      const specialStudents = students
+        .filter(s => s.isSpecialChild)
+        .sort((a, b) => a.rankScore - b.rankScore);
+
+      specialStudents.forEach((spec, idx) => {
+        if (assignedIds.has(spec.id)) return;
+        const revSlot = K - 1 - (idx % K);
+        const targetCls = newClassNames[revSlot];
+        const grp = groupByStudentId.get(spec.id);
+        if (grp) {
+          for (const m of grp.members) {
+            placeStudent(m, targetCls);
+          }
+        } else {
+          placeStudent(spec, targetCls);
+        }
+      });
+
+      // 2순위: 비특수 쌍둥이/같은반 그룹 먼저 고루 배치 (쌍둥이는 반당 1쌍 우선)
+      const twinClassUsed = new Set();
+      for (const grp of sameClassGroups) {
+        if (grp.members.every(m => assignedIds.has(m.id))) continue;
+        if (grp.isTwin) {
+          for (const m of grp.members) {
+            if (assignedIds.has(m.id) && m.assignedClass) twinClassUsed.add(m.assignedClass);
+          }
+        }
+      }
+
+      const orderedGroups = [...sameClassGroups].sort((a, b) => (b.isTwin ? 1 : 0) - (a.isTwin ? 1 : 0));
+      for (const grp of orderedGroups) {
+        if (grp.members.every(m => assignedIds.has(m.id))) continue;
+        // 이미 일부가 배정되어 있으면 그 반으로 모으기
+        const existingMember = grp.members.find(m => assignedIds.has(m.id));
+        let chosenCls = existingMember ? existingMember.assignedClass : null;
+
+        if (!chosenCls) {
+          let candidates = newClassNames;
+          if (grp.isTwin) {
+            const freeTwin = newClassNames.filter(c => !twinClassUsed.has(c));
+            if (freeTwin.length > 0) candidates = freeTwin;
+          }
+          // 가장 인원 적은 반 선택 (동점 시 앞 반/가나다 리더 친화)
+          chosenCls = candidates.reduce((best, cur) =>
+            assignment.get(cur).length < assignment.get(best).length ? cur : best
+          , candidates[0]);
+        }
+
+        for (const m of grp.members) {
+          placeStudent(m, chosenCls);
+        }
+        if (grp.isTwin) twinClassUsed.add(chosenCls);
+      }
+
+      // 3순위: 나머지 일반 학생 기존반 x 성별 석차순 스네이크 배치 (인원 균형 유지)
       const actualPrevClasses = Array.from(new Set(students.map(s => s.prevClass || '기본반')));
       const orderedPrevClasses = [
         ...(prevClassNames || []).filter(c => actualPrevClasses.includes(c)),
@@ -729,6 +985,7 @@
 
       const grouped = new Map();
       students.forEach(s => {
+        if (assignedIds.has(s.id)) return;
         const pCls = s.prevClass || '기본반';
         const key = `${pCls}___${s.gender}`;
         if (!grouped.has(key)) grouped.set(key, []);
@@ -750,22 +1007,34 @@
           groupStudents.forEach((student, rankIdx) => {
             const round = Math.floor(rankIdx / K);
             const step = rankIdx % K;
-            const targetSlot = (round % 2 === 0)
+            const idealSlot = (round % 2 === 0)
               ? (baseOffset + step) % K
               : (baseOffset + (K - 1 - step)) % K;
 
-            const targetClassName = newClassNames[targetSlot];
-            student.assignedClass = targetClassName;
-            assignment.get(targetClassName).push(student);
+            let minLen = Infinity;
+            for (const c of newClassNames) {
+              const len = assignment.get(c).length;
+              if (len < minLen) minLen = len;
+            }
+
+            let targetClassName = newClassNames[idealSlot];
+            if (assignment.get(targetClassName).length > minLen) {
+              for (let k = 0; k < K; k++) {
+                const probeSlot = (round % 2 === 0)
+                  ? (idealSlot + k) % K
+                  : (idealSlot - k + K) % K;
+                const cand = newClassNames[probeSlot];
+                if (assignment.get(cand).length === minLen) {
+                  targetClassName = cand;
+                  break;
+                }
+              }
+            }
+            placeStudent(student, targetClassName);
           });
         });
       });
 
-      // 안전장치: 혹시라도 배정에서 누락된 학생이 있다면 인원이 가장 적은 반에 배정
-      const assignedIds = new Set();
-      for (const list of assignment.values()) {
-        for (const s of list) assignedIds.add(s.id);
-      }
       for (const s of students) {
         if (!assignedIds.has(s.id)) {
           let minClass = newClassNames[0];
@@ -776,16 +1045,18 @@
               minClass = c;
             }
           }
-          s.assignedClass = minClass;
-          assignment.get(minClass).push(s);
-          assignedIds.add(s.id);
+          placeStudent(s, minClass);
         }
       }
 
       return assignment;
     }
 
-    function evaluateAssignmentCost(assignment, targetWeighted, targetMale, targetFemale, allTags, separationPairs) {
+    function evaluateAssignmentCost(assignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec) {
+      let specialReverseCost = 0;
+      let sameClassCost = 0;
+      let twinSpreadCost = 0;
+      let nonTwinSameSpreadCost = 0;
       let nameCollisionCost = 0;
       let separationViolationCost = 0;
       let weightedCost = 0;
@@ -795,41 +1066,90 @@
       let collisionCount = 0;
       let separationViolationCount = 0;
 
-      const classList = Array.from(assignment.values());
+      const K = newClassNames.length;
+      const classList = newClassNames.map(c => assignment.get(c) || []);
+      const classIndexById = new Map();
       const classAvgRanks = [];
 
-      for (const students of classList) {
+      for (let ci = 0; ci < K; ci++) {
+        const students = classList[ci];
+        for (const s of students) classIndexById.set(s.id, ci);
+
+        const specCount = students.filter(s => s.isSpecialChild).length;
+        if (targetSpec && specCount !== targetSpec[ci]) {
+          specialReverseCost += Math.abs(specCount - targetSpec[ci]) * 5000000;
+        }
+
         const collisions = findNameCollisions(students);
         for (const c of collisions) {
           const pairs = (c.count * (c.count - 1)) / 2;
-          nameCollisionCost += pairs * 500000;
+          nameCollisionCost += pairs * 800000;
           collisionCount += pairs;
         }
 
         const sepViolations = findSeparationViolations(students, separationPairs);
         if (sepViolations.length > 0) {
-          separationViolationCost += sepViolations.length * 1000000;
+          separationViolationCost += sepViolations.length * 2000000;
           separationViolationCount += sepViolations.length;
         }
 
-        const specialCount = students.filter(s => s.isSpecialChild).length;
-        const weightedCount = students.length + specialCount;
-        weightedCost += Math.pow(weightedCount - targetWeighted, 2) * 20000;
+        const weightedCount = students.length + specCount;
+        weightedCost += Math.pow(weightedCount - targetWeighted, 2) * 15000;
 
         const maleCount = students.filter(s => s.gender === '남').length;
         const femaleCount = students.length - maleCount;
-        genderCost += Math.pow(maleCount - targetMale, 2) * 6000;
-        genderCost += Math.pow(femaleCount - targetFemale, 2) * 6000;
+        genderCost += Math.pow(maleCount - targetMale, 2) * 8000;
+        genderCost += Math.pow(femaleCount - targetFemale, 2) * 8000;
 
         const totalR = students.reduce((acc, s) => acc + (s.rank || 0), 0);
         classAvgRanks.push(students.length > 0 ? totalR / students.length : 0);
       }
 
-      for (const tag of allTags) {
-        const counts = classList.map(stds => stds.filter(s => s.tags.includes(tag)).length);
+      const twinsPerClass = new Array(K).fill(0);
+      const nonTwinSamePerClass = new Array(K).fill(0);
+      for (const grp of (sameClassGroups || [])) {
+        const clsSet = new Set();
+        for (const m of grp.members) {
+          const ci = classIndexById.get(m.id);
+          if (ci !== undefined) clsSet.add(ci);
+        }
+        if (clsSet.size > 1) {
+          sameClassCost += (clsSet.size - 1) * 3000000;
+        }
+        if (clsSet.size >= 1) {
+          const primaryCi = classIndexById.get(grp.leader.id);
+          if (primaryCi !== undefined) {
+            if (grp.isTwin) twinsPerClass[primaryCi]++;
+            else nonTwinSamePerClass[primaryCi]++;
+          }
+        }
+      }
+
+      for (let ci = 0; ci < K; ci++) {
+        if (twinsPerClass[ci] > 1) {
+          twinSpreadCost += (twinsPerClass[ci] - 1) * 1500000;
+        }
+        if (nonTwinSamePerClass[ci] > 1) {
+          nonTwinSameSpreadCost += (nonTwinSamePerClass[ci] - 1) * 150000;
+        }
+      }
+
+      // 일반 비고 특이사항(특수/쌍둥이/같은반/분리 제외) 균형 분배 비용
+      for (const tag of allGeneralTags) {
+        const counts = classList.map(stds => stds.filter(s => s.generalTags.includes(tag)).length);
         const mean = counts.reduce((a, b) => a + b, 0) / counts.length;
         const variance = counts.reduce((acc, c) => acc + Math.pow(c - mean, 2), 0) / counts.length;
-        tagCost += variance * 2500;
+        const spread = Math.max(...counts) - Math.min(...counts);
+        tagCost += variance * 30000 + (spread > 1 ? Math.pow(spread - 1, 2) * 100000 : 0);
+      }
+
+      // 일반 비고 보유 학생 총원 균형
+      if (allGeneralTags.length > 0) {
+        const remCounts = classList.map(stds => stds.filter(s => s.generalTags.length > 0).length);
+        const meanRem = remCounts.reduce((a, b) => a + b, 0) / remCounts.length;
+        const varRem = remCounts.reduce((acc, c) => acc + Math.pow(c - meanRem, 2), 0) / remCounts.length;
+        const spreadRem = Math.max(...remCounts) - Math.min(...remCounts);
+        tagCost += varRem * 20000 + (spreadRem > 1 ? Math.pow(spreadRem - 1, 2) * 60000 : 0);
       }
 
       if (classAvgRanks.length > 1) {
@@ -839,7 +1159,7 @@
       }
 
       return {
-        totalCost: nameCollisionCost + separationViolationCost + weightedCost + genderCost + tagCost + scoreCost,
+        totalCost: specialReverseCost + sameClassCost + twinSpreadCost + nonTwinSameSpreadCost + nameCollisionCost + separationViolationCost + weightedCost + genderCost + tagCost + scoreCost,
         collisionCount,
         separationViolationCount,
         nameCollisionCost,
@@ -848,54 +1168,60 @@
       };
     }
 
-    function resolveSeparationViolationsDirectly(assignment, newClassNames, separationPairs) {
+    function resolveSeparationViolationsDirectly(assignment, newClassNames, separationPairs, groupByStudentId = new Map()) {
       let anyImprovement = false;
+      const isUnlocked = (s) => !s.isSpecialChild && !groupByStudentId.has(s.id);
+
       for (let i = 0; i < newClassNames.length; i++) {
         const cNameA = newClassNames[i];
         const listA = assignment.get(cNameA);
         const violations = findSeparationViolations(listA, separationPairs);
 
         for (const v of violations) {
-          const targetStudent = v.studentA;
+          const candidatesToMove = [v.studentA, v.studentB].filter(isUnlocked);
+          if (candidatesToMove.length === 0) continue;
+
           let swapped = false;
+          for (const targetStudent of candidatesToMove) {
+            for (let j = 0; j < newClassNames.length; j++) {
+              if (i === j) continue;
+              const cNameB = newClassNames[j];
+              const listB = assignment.get(cNameB);
 
-          for (let j = 0; j < newClassNames.length; j++) {
-            if (i === j) continue;
-            const cNameB = newClassNames[j];
-            const listB = assignment.get(cNameB);
-
-            const hasConflictInB = separationPairs.some(p =>
-              (p.idA === targetStudent.id && listB.some(s => s.id === p.idB)) ||
-              (p.idB === targetStudent.id && listB.some(s => s.id === p.idA))
-            );
-            if (hasConflictInB) continue;
-
-            const candidateIndex = listB.findIndex(sB => {
-              if (sB.gender !== targetStudent.gender) return false;
-              const sBConflictInA = separationPairs.some(p =>
-                (p.idA === sB.id && listA.some(s => s.id !== targetStudent.id && s.id === p.idB)) ||
-                (p.idB === sB.id && listA.some(s => s.id !== targetStudent.id && s.id === p.idA))
+              const hasConflictInB = separationPairs.some(p =>
+                (p.idA === targetStudent.id && listB.some(s => s.id === p.idB)) ||
+                (p.idB === targetStudent.id && listB.some(s => s.id === p.idA))
               );
-              if (sBConflictInA) return false;
+              if (hasConflictInB) continue;
 
-              const nameConflictInA = listA.some(sA => sA.id !== targetStudent.id && sA.firstName === sB.firstName);
-              const nameConflictInB = listB.some(sB2 => sB2.id !== sB.id && sB2.firstName === targetStudent.firstName);
-              return !nameConflictInA && !nameConflictInB;
-            });
+              const candidateIndex = listB.findIndex(sB => {
+                if (!isUnlocked(sB) || sB.gender !== targetStudent.gender) return false;
+                const sBConflictInA = separationPairs.some(p =>
+                  (p.idA === sB.id && listA.some(s => s.id !== targetStudent.id && s.id === p.idB)) ||
+                  (p.idB === sB.id && listA.some(s => s.id !== targetStudent.id && s.id === p.idA))
+                );
+                if (sBConflictInA) return false;
 
-            if (candidateIndex !== -1) {
-              const partnerStudent = listB[candidateIndex];
-              const idxInA = listA.findIndex(s => s.id === targetStudent.id);
+                const nameConflictInA = listA.some(sA => sA.id !== targetStudent.id && sA.firstName === sB.firstName);
+                const nameConflictInB = listB.some(sB2 => sB2.id !== sB.id && sB2.firstName === targetStudent.firstName);
+                return !nameConflictInA && !nameConflictInB;
+              });
 
-              listA[idxInA] = partnerStudent;
-              listB[candidateIndex] = targetStudent;
-              partnerStudent.assignedClass = cNameA;
-              targetStudent.assignedClass = cNameB;
+              if (candidateIndex !== -1) {
+                const partnerStudent = listB[candidateIndex];
+                const idxInA = listA.findIndex(s => s.id === targetStudent.id);
 
-              swapped = true;
-              anyImprovement = true;
-              break;
+                listA[idxInA] = partnerStudent;
+                listB[candidateIndex] = targetStudent;
+                partnerStudent.assignedClass = cNameA;
+                targetStudent.assignedClass = cNameB;
+
+                swapped = true;
+                anyImprovement = true;
+                break;
+              }
             }
+            if (swapped) break;
           }
           if (swapped) break;
         }
@@ -903,16 +1229,19 @@
       return anyImprovement;
     }
 
-    function resolveNameCollisionsDirectly(assignment, newClassNames) {
+    function resolveNameCollisionsDirectly(assignment, newClassNames, separationPairs = [], groupByStudentId = new Map()) {
       let anyImprovement = false;
+      const isUnlocked = (s) => !s.isSpecialChild && !groupByStudentId.has(s.id);
+
       for (let i = 0; i < newClassNames.length; i++) {
         const cNameA = newClassNames[i];
         const listA = assignment.get(cNameA);
         const collisions = findNameCollisions(listA);
 
         for (const collision of collisions) {
-          const conflictStudent = listA.find(s => s.firstName === collision.firstName);
-          if (!conflictStudent) continue;
+          const unlockedCollisions = listA.filter(s => s.firstName === collision.firstName && isUnlocked(s));
+          if (unlockedCollisions.length === 0) continue;
+          const conflictStudent = unlockedCollisions[0];
 
           let swapped = false;
           for (let j = 0; j < newClassNames.length; j++) {
@@ -922,8 +1251,19 @@
 
             if (listB.some(s => s.firstName === conflictStudent.firstName)) continue;
 
+            const conflictInB = separationPairs.some(p =>
+              (p.idA === conflictStudent.id && listB.some(s => s.id === p.idB)) ||
+              (p.idB === conflictStudent.id && listB.some(s => s.id === p.idA))
+            );
+            if (conflictInB) continue;
+
             const candidateIndex = listB.findIndex(sB => {
-              if (sB.gender !== conflictStudent.gender) return false;
+              if (!isUnlocked(sB) || sB.gender !== conflictStudent.gender) return false;
+              const sBConflictInA = separationPairs.some(p =>
+                (p.idA === sB.id && listA.some(s => s.id !== conflictStudent.id && s.id === p.idB)) ||
+                (p.idB === sB.id && listA.some(s => s.id !== conflictStudent.id && s.id === p.idA))
+              );
+              if (sBConflictInA) return false;
               return !listA.some(sA => sA.id !== conflictStudent.id && sA.firstName === sB.firstName);
             });
 
@@ -945,7 +1285,145 @@
       return anyImprovement;
     }
 
-    function balanceWeightedCapacities(assignment, newClassNames) {
+    function enforceSpecialRules(assignment, newClassNames, targetSpec, groupByStudentId) {
+      const K = newClassNames.length;
+      if (K <= 1 || !targetSpec) return;
+
+      for (let step = 0; step < 50; step++) {
+        const specCounts = newClassNames.map(c => assignment.get(c).filter(s => s.isSpecialChild).length);
+        let overIdx = -1;
+        let underIdx = -1;
+        for (let ci = 0; ci < K; ci++) {
+          if (specCounts[ci] > targetSpec[ci] && overIdx === -1) overIdx = ci;
+          if (specCounts[ci] < targetSpec[ci] && underIdx === -1) underIdx = ci;
+        }
+        if (overIdx === -1 || underIdx === -1) break;
+
+        const cOver = newClassNames[overIdx];
+        const cUnder = newClassNames[underIdx];
+        const listOver = assignment.get(cOver);
+        const listUnder = assignment.get(cUnder);
+
+        // 1) 단독 특수아동 <-> 단독 비특수아동 교환 우선
+        const soloSpecIdx = listOver.findIndex(s => s.isSpecialChild && !groupByStudentId.has(s.id));
+        if (soloSpecIdx !== -1) {
+          const specStd = listOver[soloSpecIdx];
+          let partnerIdx = listUnder.findIndex(s => !s.isSpecialChild && !groupByStudentId.has(s.id) && s.gender === specStd.gender);
+          if (partnerIdx === -1) {
+            partnerIdx = listUnder.findIndex(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+          }
+          if (partnerIdx !== -1) {
+            const partner = listUnder[partnerIdx];
+            listOver[soloSpecIdx] = partner;
+            listUnder[partnerIdx] = specStd;
+            partner.assignedClass = cOver;
+            specStd.assignedClass = cUnder;
+            continue;
+          }
+        }
+
+        // 2) 그룹에 속한 특수아동만 있는 경우 그룹 전체와 동일 수의 단독 비특수 학생 교환
+        const grpSpecStd = listOver.find(s => s.isSpecialChild && groupByStudentId.has(s.id));
+        if (grpSpecStd) {
+          const grp = groupByStudentId.get(grpSpecStd.id);
+          const inOverMembers = grp.members.filter(m => m.assignedClass === cOver);
+          const needed = inOverMembers.length;
+          const nonSpecPartners = listUnder.filter(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+          if (nonSpecPartners.length >= needed) {
+            for (const m of inOverMembers) {
+              const i = listOver.indexOf(m);
+              if (i !== -1) listOver.splice(i, 1);
+              m.assignedClass = cUnder;
+              listUnder.push(m);
+            }
+            for (let k = 0; k < needed; k++) {
+              const p = nonSpecPartners[k];
+              const i = listUnder.indexOf(p);
+              if (i !== -1) listUnder.splice(i, 1);
+              p.assignedClass = cOver;
+              listOver.push(p);
+            }
+            continue;
+          }
+        }
+        break;
+      }
+    }
+
+    function enforceSameClassRules(assignment, newClassNames, sameClassGroups, groupByStudentId, targetSpec) {
+      if (!sameClassGroups || sameClassGroups.length === 0) return;
+      const K = newClassNames.length;
+      if (K <= 1) return;
+
+      const swapSoloOut = (fromClass, toClass, preferredGender) => {
+        const lFrom = assignment.get(fromClass);
+        const lTo = assignment.get(toClass);
+        let idx = lFrom.findIndex(s => !s.isSpecialChild && !groupByStudentId.has(s.id) && s.gender === preferredGender);
+        if (idx === -1) {
+          idx = lFrom.findIndex(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+        }
+        if (idx !== -1) {
+          const std = lFrom.splice(idx, 1)[0];
+          std.assignedClass = toClass;
+          lTo.push(std);
+        }
+      };
+
+      // 1) 쌍둥이 그룹 한 반에 1쌍 이하로 분산 (비특수 쌍둥이 그룹을 빈 반으로 이동)
+      const twinGroups = sameClassGroups.filter(g => g.isTwin);
+      if (twinGroups.length <= K) {
+        for (let pass = 0; pass < twinGroups.length * 2; pass++) {
+          const twinInClass = new Map();
+          newClassNames.forEach(c => twinInClass.set(c, []));
+          for (const g of twinGroups) {
+            const cls = g.leader.assignedClass || newClassNames[0];
+            if (twinInClass.has(cls)) twinInClass.get(cls).push(g);
+          }
+
+          const overClass = newClassNames.find(c => twinInClass.get(c).length > 1);
+          const emptyClass = newClassNames.find(c => twinInClass.get(c).length === 0);
+          if (!overClass || !emptyClass) break;
+
+          const movableGrp = twinInClass.get(overClass).find(g => !g.hasSpecial);
+          if (!movableGrp) break;
+
+          for (const m of movableGrp.members) {
+            const oldCls = m.assignedClass;
+            if (oldCls === emptyClass) continue;
+            const oldList = assignment.get(oldCls);
+            const idx = oldList.indexOf(m);
+            if (idx !== -1) {
+              oldList.splice(idx, 1);
+              m.assignedClass = emptyClass;
+              assignment.get(emptyClass).push(m);
+              swapSoloOut(emptyClass, oldCls, m.gender);
+            }
+          }
+        }
+      }
+
+      // 2) 모든 같은반(쌍둥이 + 동반요청) 그룹 멤버를 리더(특수아동 우선, 아니면 가나다 최선두)의 반으로 집결
+      for (const grp of sameClassGroups) {
+        const leaderClass = grp.leader.assignedClass;
+        if (!leaderClass) continue;
+        for (const m of grp.members) {
+          if (m.assignedClass === leaderClass) continue;
+          const oldClass = m.assignedClass;
+          const oldList = assignment.get(oldClass);
+          const targetList = assignment.get(leaderClass);
+          if (!oldList || !targetList) continue;
+          const idx = oldList.indexOf(m);
+          if (idx === -1) continue;
+
+          oldList.splice(idx, 1);
+          m.assignedClass = leaderClass;
+          targetList.push(m);
+          swapSoloOut(leaderClass, oldClass, m.gender);
+        }
+      }
+    }
+
+    function balanceWeightedCapacities(assignment, newClassNames, separationPairs = [], groupByStudentId = new Map()) {
       let changed = false;
       const getWeighted = (cName) => {
         const list = assignment.get(cName);
@@ -969,10 +1447,16 @@
 
         const listMax = assignment.get(maxClass);
         const listMin = assignment.get(minClass);
+        if (listMax.length - listMin.length <= 0) break;
 
         const candidateIdx = listMax.findIndex(s => {
-          if (s.isSpecialChild) return false;
-          return !listMin.some(m => m.firstName === s.firstName);
+          if (s.isSpecialChild || groupByStudentId.has(s.id)) return false;
+          if (listMin.some(m => m.firstName === s.firstName)) return false;
+          const sepConflict = separationPairs.some(p =>
+            (p.idA === s.id && listMin.some(m => m.id === p.idB)) ||
+            (p.idB === s.id && listMin.some(m => m.id === p.idA))
+          );
+          return !sepConflict;
         });
 
         if (candidateIdx !== -1) {
@@ -985,6 +1469,91 @@
         }
       }
       return changed;
+    }
+
+    function balanceGeneralRemarkTags(assignment, newClassNames, allGeneralTags, separationPairs, groupByStudentId) {
+      if (!allGeneralTags || allGeneralTags.length === 0 || newClassNames.length <= 1) return;
+      const K = newClassNames.length;
+      const isUnlocked = (s) => !s.isSpecialChild && !groupByStudentId.has(s.id);
+
+      const calcObjective = () => {
+        let obj = 0;
+        for (const tag of allGeneralTags) {
+          for (let ci = 0; ci < K; ci++) {
+            const cnt = assignment.get(newClassNames[ci]).filter(s => s.generalTags.includes(tag)).length;
+            obj += cnt * cnt * 1000;
+          }
+        }
+        for (let ci = 0; ci < K; ci++) {
+          const remCnt = assignment.get(newClassNames[ci]).filter(s => s.generalTags.length > 0).length;
+          obj += remCnt * remCnt * 250;
+        }
+        return obj;
+      };
+
+      const hasConflictAfterSwap = (listFrom, removeStd, addStd) => {
+        for (const x of listFrom) {
+          if (x.id === removeStd.id) continue;
+          if (x.firstName && x.firstName === addStd.firstName) return true;
+        }
+        for (const p of separationPairs) {
+          if (p.idA === addStd.id && listFrom.some(x => x.id !== removeStd.id && x.id === p.idB)) return true;
+          if (p.idB === addStd.id && listFrom.some(x => x.id !== removeStd.id && x.id === p.idA)) return true;
+        }
+        return false;
+      };
+
+      let curObj = calcObjective();
+      for (let round = 0; round < 80; round++) {
+        let bestSwap = null;
+        let bestNewObj = curObj;
+        let bestRankDiff = Infinity;
+
+        for (let i = 0; i < K; i++) {
+          const c1 = newClassNames[i];
+          const list1 = assignment.get(c1);
+          for (let j = i + 1; j < K; j++) {
+            const c2 = newClassNames[j];
+            const list2 = assignment.get(c2);
+
+            for (let idx1 = 0; idx1 < list1.length; idx1++) {
+              const s1 = list1[idx1];
+              if (!isUnlocked(s1)) continue;
+              for (let idx2 = 0; idx2 < list2.length; idx2++) {
+                const s2 = list2[idx2];
+                if (!isUnlocked(s2) || s1.gender !== s2.gender) continue;
+                if (s1.generalTags.length === 0 && s2.generalTags.length === 0) continue;
+
+                if (hasConflictAfterSwap(list1, s1, s2)) continue;
+                if (hasConflictAfterSwap(list2, s2, s1)) continue;
+
+                list1[idx1] = s2;
+                list2[idx2] = s1;
+                const nextObj = calcObjective();
+                const rankDiff = Math.abs((s1.rank || 0) - (s2.rank || 0));
+
+                if (nextObj < bestNewObj || (nextObj === bestNewObj && bestSwap && rankDiff < bestRankDiff)) {
+                  if (nextObj < curObj) {
+                    bestNewObj = nextObj;
+                    bestRankDiff = rankDiff;
+                    bestSwap = { c1, c2, idx1, idx2, s1, s2 };
+                  }
+                }
+                list1[idx1] = s1;
+                list2[idx2] = s2;
+              }
+            }
+          }
+        }
+
+        if (!bestSwap) break;
+        const { c1, c2, idx1, idx2, s1, s2 } = bestSwap;
+        assignment.get(c1)[idx1] = s2;
+        assignment.get(c2)[idx2] = s1;
+        s1.assignedClass = c2;
+        s2.assignedClass = c1;
+        curObj = bestNewObj;
+      }
     }
 
     function runAssignmentOptimization(students, newClassNames, prevClassNames, numberingMode = 'name_all') {
@@ -1012,6 +1581,9 @@
       const maxRestarts = 2;
 
       const separationPairs = buildSeparationPairs(students);
+      const sameClassInfo = buildSameClassGroups(students);
+      const { groups: sameClassGroups, groupByStudentId } = sameClassInfo;
+      const targetSpec = computeTargetSpecialCounts(students, K);
 
       const totalSpecial = students.filter(s => s.isSpecialChild).length;
       const totalWeighted = students.length + totalSpecial;
@@ -1022,7 +1594,7 @@
       const targetMale = totalMale / K;
       const targetFemale = totalFemale / K;
 
-      const allTags = Array.from(new Set(students.flatMap(s => s.tags)));
+      const allGeneralTags = Array.from(new Set(students.flatMap(s => s.generalTags || [])));
 
       let globalBestAssignment = null;
       let globalLowestCost = Infinity;
@@ -1031,7 +1603,10 @@
       // K >= 2 일 때만 교환 시뮬레이티드 어닐링 수행
       if (K >= 2) {
         for (let restart = 0; restart < maxRestarts; restart++) {
-          let currentAssignment = initialSnakeDraft(students, newClassNames, prevClassNames);
+          let currentAssignment = initialSnakeDraft(students, newClassNames, prevClassNames, sameClassInfo);
+          enforceSpecialRules(currentAssignment, newClassNames, targetSpec, groupByStudentId);
+          enforceSameClassRules(currentAssignment, newClassNames, sameClassGroups, groupByStudentId, targetSpec);
+          enforceSpecialRules(currentAssignment, newClassNames, targetSpec, groupByStudentId);
 
           if (restart > 0) {
             for (let p = 0; p < 20; p++) {
@@ -1045,11 +1620,12 @@
               if (c1 === c2) continue;
               const l1 = currentAssignment.get(c1);
               const l2 = currentAssignment.get(c2);
-              if (!l1.length || !l2.length) continue;
-              const s1 = l1[Math.floor(Math.random() * l1.length)];
-              const s2Candidates = l2.filter(s => s.gender === s1.gender);
-              if (s2Candidates.length > 0) {
-                const s2 = s2Candidates[Math.floor(Math.random() * s2Candidates.length)];
+              const u1 = l1.filter(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+              if (!u1.length) continue;
+              const s1 = u1[Math.floor(Math.random() * u1.length)];
+              const u2 = l2.filter(s => !s.isSpecialChild && !groupByStudentId.has(s.id) && s.gender === s1.gender);
+              if (u2.length > 0) {
+                const s2 = u2[Math.floor(Math.random() * u2.length)];
                 const i1 = l1.indexOf(s1);
                 const i2 = l2.indexOf(s2);
                 l1[i1] = s2;
@@ -1061,13 +1637,15 @@
           }
 
           for (let c = 0; c < 5; c++) {
-            resolveNameCollisionsDirectly(currentAssignment, newClassNames);
-            resolveSeparationViolationsDirectly(currentAssignment, newClassNames, separationPairs);
+            resolveNameCollisionsDirectly(currentAssignment, newClassNames, separationPairs, groupByStudentId);
+            resolveSeparationViolationsDirectly(currentAssignment, newClassNames, separationPairs, groupByStudentId);
           }
 
-          balanceWeightedCapacities(currentAssignment, newClassNames);
+          balanceWeightedCapacities(currentAssignment, newClassNames, separationPairs, groupByStudentId);
 
-          let currentCostObj = evaluateAssignmentCost(currentAssignment, targetWeighted, targetMale, targetFemale, allTags, separationPairs);
+          let currentCostObj = evaluateAssignmentCost(
+            currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec
+          );
           let localBestCost = currentCostObj.totalCost;
           let localBestAssignment = new Map();
           for (const [k, v] of currentAssignment.entries()) {
@@ -1092,22 +1670,28 @@
             const list2 = currentAssignment.get(c2Name);
             if (!list1.length || !list2.length) continue;
 
-            let s1;
+            const unlocked1 = list1.filter(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+            const unlocked2 = list2.filter(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+            if (!unlocked1.length || !unlocked2.length) continue;
+
+            let s1 = null;
             const sepV1 = findSeparationViolations(list1, separationPairs);
             const collisions1 = findNameCollisions(list1);
 
             if (sepV1.length > 0 && Math.random() < 0.8) {
-              s1 = sepV1[0].studentA;
+              const cand = [sepV1[0].studentA, sepV1[0].studentB].find(s => !s.isSpecialChild && !groupByStudentId.has(s.id));
+              if (cand) s1 = cand;
             } else if (collisions1.length > 0 && Math.random() < 0.8) {
               const conflictFirst = collisions1[0].firstName;
-              s1 = list1.find(s => s.firstName === conflictFirst) || list1[Math.floor(Math.random() * list1.length)];
-            } else {
-              s1 = list1[Math.floor(Math.random() * list1.length)];
+              s1 = unlocked1.find(s => s.firstName === conflictFirst) || null;
+            }
+            if (!s1) {
+              s1 = unlocked1[Math.floor(Math.random() * unlocked1.length)];
             }
 
-            const sameGender = Math.random() < 0.9;
-            let s2Candidates = sameGender ? list2.filter(s => s.gender === s1.gender) : list2;
-            if (s2Candidates.length === 0) s2Candidates = list2;
+            const sameGender = Math.random() < 0.92;
+            let s2Candidates = sameGender ? unlocked2.filter(s => s.gender === s1.gender) : unlocked2;
+            if (s2Candidates.length === 0) s2Candidates = unlocked2;
 
             const s2 = s2Candidates[Math.floor(Math.random() * s2Candidates.length)];
 
@@ -1118,7 +1702,9 @@
             s1.assignedClass = c2Name;
             s2.assignedClass = c1Name;
 
-            const newCostObj = evaluateAssignmentCost(currentAssignment, targetWeighted, targetMale, targetFemale, allTags, separationPairs);
+            const newCostObj = evaluateAssignmentCost(
+              currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec
+            );
             const delta = newCostObj.totalCost - currentCostObj.totalCost;
 
             let accept = false;
@@ -1152,10 +1738,10 @@
 
             if (iter % 400 === 0) {
               if (currentCostObj.separationViolationCount > 0) {
-                resolveSeparationViolationsDirectly(currentAssignment, newClassNames, separationPairs);
+                resolveSeparationViolationsDirectly(currentAssignment, newClassNames, separationPairs, groupByStudentId);
               }
               if (currentCostObj.collisionCount > 0) {
-                resolveNameCollisionsDirectly(currentAssignment, newClassNames);
+                resolveNameCollisionsDirectly(currentAssignment, newClassNames, separationPairs, groupByStudentId);
               }
             }
           }
@@ -1163,14 +1749,24 @@
           if (localBestCost < globalLowestCost) {
             globalLowestCost = localBestCost;
             globalBestAssignment = localBestAssignment;
-
-            const checkCollisions = evaluateAssignmentCost(localBestAssignment, targetWeighted, targetMale, targetFemale, allTags, separationPairs);
-            if (checkCollisions.collisionCount === 0 && checkCollisions.separationViolationCount === 0) break;
           }
         }
       }
 
-      const bestAssignment = globalBestAssignment || initialSnakeDraft(students, newClassNames, prevClassNames);
+      const bestAssignment = globalBestAssignment || initialSnakeDraft(students, newClassNames, prevClassNames, sameClassInfo);
+
+      // 최종 확정 보정 단계: 특수 역순 -> 같은반/쌍둥이 그룹 -> 특수 재검증 -> 분리/이름충돌 -> 일반 비고 균형 분배
+      for (const cName of newClassNames) {
+        for (const s of (bestAssignment.get(cName) || [])) s.assignedClass = cName;
+      }
+      enforceSpecialRules(bestAssignment, newClassNames, targetSpec, groupByStudentId);
+      enforceSameClassRules(bestAssignment, newClassNames, sameClassGroups, groupByStudentId, targetSpec);
+      enforceSpecialRules(bestAssignment, newClassNames, targetSpec, groupByStudentId);
+      for (let c = 0; c < 5; c++) {
+        resolveSeparationViolationsDirectly(bestAssignment, newClassNames, separationPairs, groupByStudentId);
+        resolveNameCollisionsDirectly(bestAssignment, newClassNames, separationPairs, groupByStudentId);
+      }
+      balanceGeneralRemarkTags(bestAssignment, newClassNames, allGeneralTags, separationPairs, groupByStudentId);
 
       const classesSummary = {};
       let totalCollisions = 0;
@@ -1241,6 +1837,13 @@
         };
       }
 
+      for (const grp of sameClassGroups) {
+        const classesSet = new Set(grp.members.map(m => m.assignedClass));
+        if (classesSet.size > 1) {
+          warnings.push(`[${grp.isTwin ? '쌍생아' : '같은반요청'} 미반영] ${grp.members.map(m => `${m.name}(${m.assignedClass})`).join(', ')}`);
+        }
+      }
+
       const allSummaries = Object.values(classesSummary);
       const avgScores = allSummaries.map(c => c.avgScore);
       const meanAvgScore = avgScores.length > 0 ? avgScores.reduce((a, b) => a + b, 0) / avgScores.length : 0;
@@ -1275,33 +1878,49 @@
 
       const wb = xlsxLib.utils.book_new();
 
-      const sampleDataSheet1 = [
-        UPLOAD_STANDARD_HEADERS,
-        ['1반', 1, '김민준', '남', 95, 98, 193, 1, '생활지도, 분리요청 (이민준)'],
-        ['1반', 2, '박서아', '여', 92, 94, 186, 3, '다문화'],
-        ['1반', 3, '남궁민', '남', 96, 92, 188, 2, ''],
-        ['1반', 4, '조시우', '남', 78, 80, 158, 8, ''],
-        ['1반', 5, '장예은', '여', 90, 88, 178, 5, '']
-      ];
+      const buildFormulaSheet = (rows) => {
+        const totals = rows.map(r => r.kor + r.math);
+        const maxRow = rows.length + 1;
+        const aoa = [UPLOAD_STANDARD_HEADERS];
+        rows.forEach((item, idx) => {
+          const excelRow = idx + 2;
+          const tot = item.kor + item.math;
+          const rankVal = totals.filter(t => t > tot).length + 1;
+          aoa.push([
+            item.num,
+            item.name,
+            item.gender,
+            item.kor,
+            item.math,
+            { t: 'n', f: `D${excelRow}+E${excelRow}`, v: tot },
+            { t: 'n', f: `RANK(F${excelRow},$F$2:$F$${maxRow})`, v: rankVal },
+            item.remarks
+          ]);
+        });
+        const ws = xlsxLib.utils.aoa_to_sheet(aoa);
+        applyExcelStylesToWorksheet(ws, 0);
+        return ws;
+      };
 
-      const sampleDataSheet2 = [
-        UPLOAD_STANDARD_HEADERS,
-        ['2반', 1, '이민준', '남', 94, 95, 189, 2, '분리요청 (김민준)'],
-        ['2반', 2, '최지우', '여', 88, 90, 178, 4, '특수아동'],
-        ['2반', 3, '윤서준', '남', 85, 84, 169, 6, '생활지도'],
-        ['2반', 4, '한지민', '여', 88, 87, 175, 5, '다문화'],
-        ['2반', 5, '배준', '남', 75, 78, 153, 9, '학습부진']
-      ];
+      const ws1 = buildFormulaSheet([
+        { num: 1, name: '김민준', gender: '남', kor: 95, math: 98, remarks: '생활지도, 분리요청(이민준)' },
+        { num: 2, name: '박서아', gender: '여', kor: 92, math: 94, remarks: '다문화' },
+        { num: 3, name: '남궁민', gender: '남', kor: 96, math: 92, remarks: '쌍생아(한지민)' },
+        { num: 4, name: '조시우', gender: '남', kor: 78, math: 80, remarks: '같은반 요청(배준)' },
+        { num: 5, name: '장예은', gender: '여', kor: 90, math: 88, remarks: '' }
+      ]);
 
-      const ws1 = xlsxLib.utils.aoa_to_sheet(sampleDataSheet1);
-      const ws2 = xlsxLib.utils.aoa_to_sheet(sampleDataSheet2);
-
-      applyExcelStylesToWorksheet(ws1, 0);
-      applyExcelStylesToWorksheet(ws2, 0);
+      const ws2 = buildFormulaSheet([
+        { num: 1, name: '이민준', gender: '남', kor: 94, math: 95, remarks: '분리요청(김민준)' },
+        { num: 2, name: '최지우', gender: '여', kor: 88, math: 90, remarks: '특수아동' },
+        { num: 3, name: '윤서준', gender: '남', kor: 85, math: 84, remarks: '생활지도' },
+        { num: 4, name: '한지민', gender: '여', kor: 88, math: 87, remarks: '쌍생아(남궁민)' },
+        { num: 5, name: '배준', gender: '남', kor: 75, math: 78, remarks: '학습부진, 같은반 요청(조시우)' }
+      ]);
 
       xlsxLib.utils.book_append_sheet(wb, ws1, '1반');
       xlsxLib.utils.book_append_sheet(wb, ws2, '2반');
-      xlsxLib.writeFile(wb, '학급편성_표준업로드양식(9개항목_시트별기존반).xlsx');
+      xlsxLib.writeFile(wb, '학급편성_업로드용_표준양식(국어수학합계수식).xlsx');
     }
 
     function generateMockData() {
@@ -1386,6 +2005,9 @@
             s.prevNumber,
             s.name,
             s.gender,
+            s.koreanScore || '',
+            s.mathScore || '',
+            s.totalScore || '',
             s.rank || '',
             cls.className,
             s.assignedNumber,
@@ -1413,6 +2035,9 @@
             s.prevNumber,
             s.name,
             s.gender,
+            s.koreanScore || '',
+            s.mathScore || '',
+            s.totalScore || '',
             s.rank || '',
             cls.className,
             s.assignedNumber,
@@ -2209,7 +2834,10 @@
                       ● 생활지도 (빨강 셀 배경)
                     </span>
                     <span className="px-3 py-1 rounded-xl bg-blue-100 text-blue-800 border border-blue-300 font-bold">
-                      ● 특수아동 (파랑 셀 배경)
+                      ● 특수아동 (파랑 셀 배경 & 마지막 반부터 역순 배정)
+                    </span>
+                    <span className="px-3 py-1 rounded-xl bg-teal-100 text-teal-800 border border-teal-300 font-bold">
+                      ● 쌍생아 · 같은반요청 (청록 셀 배경 & 동일 반 배정)
                     </span>
                     <span className="px-3 py-1 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 font-bold">
                       ● 다문화 (노랑 셀 배경)
@@ -2451,8 +3079,11 @@
             )}
           </main>
 
-          <footer className="bg-white border-t border-slate-200 py-6 text-center text-xs text-slate-400 mt-12">
-            스마트 학급편성 시스템 · 엑셀 파일 저장 시 비고란 특이사항별 배경색(빨강, 파랑, 노랑, 주황 등) 자동 적용
+          <footer className="bg-white border-t border-slate-200 py-6 text-center text-xs text-slate-400 mt-12 relative px-4">
+            <span>스마트 학급편성 시스템 · 엑셀 파일 저장 시 비고란 특이사항별 배경색(빨강, 파랑, 청록, 노랑, 주황 등) 자동 적용</span>
+            <span className="block sm:inline sm:absolute sm:right-6 sm:bottom-6 text-[11px] text-slate-300 mt-1 sm:mt-0 select-none">
+              Designed by Rami Since 2026
+            </span>
           </footer>
         </div>
       );
