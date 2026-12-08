@@ -729,13 +729,14 @@
     }
 
     function preprocessStudents(records, scoreType) {
+      const seenIds = new Set();
       const parsed = records.map((r, idx) => {
         const rawName = String(r.name || '').trim();
         const { surname, firstName } = parseKoreanName(rawName);
         const gStr = String(r.gender || '').trim().toLowerCase();
         const gender = (gStr === '남' || gStr === '남자' || gStr === 'm' || gStr === 'male') ? '남' : '여';
 
-        const prevClass = String(r.prevClass || '1반').trim();
+        const prevClass = String(r.prevClass || '1반').trim() || '1반';
         const prevNumber = parseInt(String(r.prevNumber || idx + 1), 10) || (idx + 1);
 
         const kor = parseFloat(String(r.koreanScore || '0')) || 0;
@@ -747,8 +748,17 @@
         const rawRemarks = String(r.remarks || '');
         const { tags, generalTags, isSpecialChild, separateFromNames, twinNames, sameClassNames } = parseRemarks(rawRemarks);
 
+        let uid = r.id ? String(r.id) : '';
+        if (!uid || seenIds.has(uid)) {
+          let seq = idx + 1;
+          do {
+            uid = `std_${seq++}_${prevClass}_${rawName}`;
+          } while (seenIds.has(uid));
+        }
+        seenIds.add(uid);
+
         return {
-          id: r.id || `std_${idx + 1}_${Math.random().toString(36).substring(2, 7)}`,
+          id: uid,
           originalId: String(idx + 1),
           prevClass,
           prevNumber,
@@ -1017,17 +1027,23 @@
               if (len < minLen) minLen = len;
             }
 
+            const sPrev = student.prevClass || '기본반';
             let targetClassName = newClassNames[idealSlot];
-            if (assignment.get(targetClassName).length > minLen) {
-              for (let k = 0; k < K; k++) {
-                const probeSlot = (round % 2 === 0)
-                  ? (idealSlot + k) % K
-                  : (idealSlot - k + K) % K;
-                const cand = newClassNames[probeSlot];
-                if (assignment.get(cand).length === minLen) {
-                  targetClassName = cand;
-                  break;
-                }
+            let bestPrevInSlot = assignment.get(targetClassName).filter(x => (x.prevClass || '기본반') === sPrev).length;
+            let bestLen = assignment.get(targetClassName).length;
+
+            for (let k = 0; k < K; k++) {
+              const probeSlot = (round % 2 === 0)
+                ? (idealSlot + k) % K
+                : (idealSlot - k + K) % K;
+              const cand = newClassNames[probeSlot];
+              const len = assignment.get(cand).length;
+              if (len !== minLen) continue;
+              const prevCnt = assignment.get(cand).filter(x => (x.prevClass || '기본반') === sPrev).length;
+              if (bestLen > minLen || prevCnt < bestPrevInSlot) {
+                bestLen = len;
+                bestPrevInSlot = prevCnt;
+                targetClassName = cand;
               }
             }
             placeStudent(student, targetClassName);
@@ -1052,7 +1068,7 @@
       return assignment;
     }
 
-    function evaluateAssignmentCost(assignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec) {
+    function evaluateAssignmentCost(assignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec, allPrevClasses = []) {
       let specialReverseCost = 0;
       let sameClassCost = 0;
       let twinSpreadCost = 0;
@@ -1061,6 +1077,7 @@
       let separationViolationCost = 0;
       let weightedCost = 0;
       let genderCost = 0;
+      let prevClassCost = 0;
       let tagCost = 0;
       let scoreCost = 0;
       let collisionCount = 0;
@@ -1134,6 +1151,15 @@
         }
       }
 
+      // 기존반(이전반) 학생 균등 분배 비용
+      for (const pCls of allPrevClasses) {
+        const counts = classList.map(stds => stds.filter(s => (s.prevClass || '기본반') === pCls).length);
+        const mean = counts.reduce((a, b) => a + b, 0) / counts.length;
+        const variance = counts.reduce((acc, c) => acc + Math.pow(c - mean, 2), 0) / counts.length;
+        const spread = Math.max(...counts) - Math.min(...counts);
+        prevClassCost += variance * 25000 + (spread > 1 ? Math.pow(spread - 1, 2) * 80000 : 0);
+      }
+
       // 일반 비고 특이사항(특수/쌍둥이/같은반/분리 제외) 균형 분배 비용
       for (const tag of allGeneralTags) {
         const counts = classList.map(stds => stds.filter(s => s.generalTags.includes(tag)).length);
@@ -1159,7 +1185,7 @@
       }
 
       return {
-        totalCost: specialReverseCost + sameClassCost + twinSpreadCost + nonTwinSameSpreadCost + nameCollisionCost + separationViolationCost + weightedCost + genderCost + tagCost + scoreCost,
+        totalCost: specialReverseCost + sameClassCost + twinSpreadCost + nonTwinSameSpreadCost + nameCollisionCost + separationViolationCost + weightedCost + genderCost + prevClassCost + tagCost + scoreCost,
         collisionCount,
         separationViolationCount,
         nameCollisionCost,
@@ -1471,24 +1497,59 @@
       return changed;
     }
 
-    function balanceGeneralRemarkTags(assignment, newClassNames, allGeneralTags, separationPairs, groupByStudentId) {
-      if (!allGeneralTags || allGeneralTags.length === 0 || newClassNames.length <= 1) return;
+    function balancePrevClassesAndTags(assignment, newClassNames, allGeneralTags, allPrevClasses, separationPairs, groupByStudentId) {
       const K = newClassNames.length;
-      const isUnlocked = (s) => !s.isSpecialChild && !groupByStudentId.has(s.id);
+      if (K <= 1) return;
+      const hasTags = allGeneralTags && allGeneralTags.length > 0;
+      const hasPrev = allPrevClasses && allPrevClasses.length > 1;
+      if (!hasTags && !hasPrev) return;
 
-      const calcObjective = () => {
-        let obj = 0;
-        for (const tag of allGeneralTags) {
-          for (let ci = 0; ci < K; ci++) {
-            const cnt = assignment.get(newClassNames[ci]).filter(s => s.generalTags.includes(tag)).length;
-            obj += cnt * cnt * 1000;
+      const isUnlocked = (s) => !s.isSpecialChild && !groupByStudentId.has(s.id);
+      const P = allPrevClasses.length;
+      const T = allGeneralTags.length;
+      const prevIdxMap = new Map(allPrevClasses.map((p, i) => [p, i]));
+      const tagIdxMap = new Map(allGeneralTags.map((t, i) => [t, i]));
+
+      const prevMat = Array.from({ length: K }, () => new Array(P).fill(0));
+      const tagMat = Array.from({ length: K }, () => new Array(T).fill(0));
+      const genRemArr = new Array(K).fill(0);
+      const prevTotals = new Array(P).fill(0);
+      const tagTotals = new Array(T).fill(0);
+      let totalGenRem = 0;
+
+      for (let ci = 0; ci < K; ci++) {
+        for (const s of (assignment.get(newClassNames[ci]) || [])) {
+          const pi = prevIdxMap.get(s.prevClass || '기본반');
+          if (pi !== undefined) {
+            prevMat[ci][pi]++;
+            prevTotals[pi]++;
+          }
+          const gt = s.generalTags || [];
+          if (gt.length > 0) {
+            genRemArr[ci]++;
+            totalGenRem++;
+            for (const t of gt) {
+              const ti = tagIdxMap.get(t);
+              if (ti !== undefined) {
+                tagMat[ci][ti]++;
+                tagTotals[ti]++;
+              }
+            }
           }
         }
-        for (let ci = 0; ci < K; ci++) {
-          const remCnt = assignment.get(newClassNames[ci]).filter(s => s.generalTags.length > 0).length;
-          obj += remCnt * remCnt * 250;
-        }
-        return obj;
+      }
+
+      const prevMeans = prevTotals.map(tot => tot / K);
+      const prevFloors = prevTotals.map(tot => Math.floor(tot / K));
+      const prevCeils = prevTotals.map(tot => Math.ceil(tot / K));
+      const tagMeans = tagTotals.map(tot => tot / K);
+      const avgGenRem = totalGenRem / K;
+
+      const prevTerm = (cnt, pi) => {
+        let c = Math.pow(cnt - prevMeans[pi], 2) * 18000;
+        if (cnt > prevCeils[pi]) c += (cnt - prevCeils[pi]) * 30000;
+        else if (cnt < prevFloors[pi]) c += (prevFloors[pi] - cnt) * 30000;
+        return c;
       };
 
       const hasConflictAfterSwap = (listFrom, removeStd, addStd) => {
@@ -1503,10 +1564,9 @@
         return false;
       };
 
-      let curObj = calcObjective();
-      for (let round = 0; round < 80; round++) {
+      for (let round = 0; round < 150; round++) {
         let bestSwap = null;
-        let bestNewObj = curObj;
+        let bestDelta = -1e-6;
         let bestRankDiff = Infinity;
 
         for (let i = 0; i < K; i++) {
@@ -1519,40 +1579,77 @@
             for (let idx1 = 0; idx1 < list1.length; idx1++) {
               const s1 = list1[idx1];
               if (!isUnlocked(s1)) continue;
+              const p1 = prevIdxMap.get(s1.prevClass || '기본반');
+              const t1 = (s1.generalTags || []).map(t => tagIdxMap.get(t)).filter(x => x !== undefined);
+              const g1 = t1.length > 0 ? 1 : 0;
+
               for (let idx2 = 0; idx2 < list2.length; idx2++) {
                 const s2 = list2[idx2];
                 if (!isUnlocked(s2) || s1.gender !== s2.gender) continue;
-                if (s1.generalTags.length === 0 && s2.generalTags.length === 0) continue;
+                const p2 = prevIdxMap.get(s2.prevClass || '기본반');
+                const t2 = (s2.generalTags || []).map(t => tagIdxMap.get(t)).filter(x => x !== undefined);
+                const g2 = t2.length > 0 ? 1 : 0;
+                if (g1 === 0 && g2 === 0 && p1 === p2) continue;
 
                 if (hasConflictAfterSwap(list1, s1, s2)) continue;
                 if (hasConflictAfterSwap(list2, s2, s1)) continue;
 
-                list1[idx1] = s2;
-                list2[idx2] = s1;
-                const nextObj = calcObjective();
-                const rankDiff = Math.abs((s1.rank || 0) - (s2.rank || 0));
-
-                if (nextObj < bestNewObj || (nextObj === bestNewObj && bestSwap && rankDiff < bestRankDiff)) {
-                  if (nextObj < curObj) {
-                    bestNewObj = nextObj;
-                    bestRankDiff = rankDiff;
-                    bestSwap = { c1, c2, idx1, idx2, s1, s2 };
+                let delta = 0;
+                if (p1 !== undefined && p2 !== undefined && p1 !== p2) {
+                  delta += prevTerm(prevMat[i][p1] - 1, p1) - prevTerm(prevMat[i][p1], p1);
+                  delta += prevTerm(prevMat[j][p1] + 1, p1) - prevTerm(prevMat[j][p1], p1);
+                  delta += prevTerm(prevMat[i][p2] + 1, p2) - prevTerm(prevMat[i][p2], p2);
+                  delta += prevTerm(prevMat[j][p2] - 1, p2) - prevTerm(prevMat[j][p2], p2);
+                }
+                if (g1 !== g2) {
+                  const dg = g2 - g1;
+                  delta += (Math.pow(genRemArr[i] + dg - avgGenRem, 2) - Math.pow(genRemArr[i] - avgGenRem, 2)) * 12000;
+                  delta += (Math.pow(genRemArr[j] - dg - avgGenRem, 2) - Math.pow(genRemArr[j] - avgGenRem, 2)) * 12000;
+                }
+                for (const ti of t1) {
+                  if (!t2.includes(ti)) {
+                    const m = tagMeans[ti];
+                    delta += (Math.pow(tagMat[i][ti] - 1 - m, 2) - Math.pow(tagMat[i][ti] - m, 2)) * 20000;
+                    delta += (Math.pow(tagMat[j][ti] + 1 - m, 2) - Math.pow(tagMat[j][ti] - m, 2)) * 20000;
                   }
                 }
-                list1[idx1] = s1;
-                list2[idx2] = s2;
+                for (const ti of t2) {
+                  if (!t1.includes(ti)) {
+                    const m = tagMeans[ti];
+                    delta += (Math.pow(tagMat[i][ti] + 1 - m, 2) - Math.pow(tagMat[i][ti] - m, 2)) * 20000;
+                    delta += (Math.pow(tagMat[j][ti] - 1 - m, 2) - Math.pow(tagMat[j][ti] - m, 2)) * 20000;
+                  }
+                }
+
+                const rankDiff = Math.abs((s1.rank || 0) - (s2.rank || 0));
+                if (delta < bestDelta - 1e-6 || (Math.abs(delta - bestDelta) <= 1e-6 && bestSwap && rankDiff < bestRankDiff)) {
+                  if (delta < -1e-6) {
+                    bestDelta = delta;
+                    bestRankDiff = rankDiff;
+                    bestSwap = { i, j, c1, c2, idx1, idx2, s1, s2, p1, p2, t1, t2, g1, g2 };
+                  }
+                }
               }
             }
           }
         }
 
         if (!bestSwap) break;
-        const { c1, c2, idx1, idx2, s1, s2 } = bestSwap;
+        const { i, j, c1, c2, idx1, idx2, s1, s2, p1, p2, t1, t2, g1, g2 } = bestSwap;
         assignment.get(c1)[idx1] = s2;
         assignment.get(c2)[idx2] = s1;
         s1.assignedClass = c2;
         s2.assignedClass = c1;
-        curObj = bestNewObj;
+        if (p1 !== undefined && p2 !== undefined && p1 !== p2) {
+          prevMat[i][p1]--; prevMat[j][p1]++;
+          prevMat[i][p2]++; prevMat[j][p2]--;
+        }
+        if (g1 !== g2) {
+          genRemArr[i] += (g2 - g1);
+          genRemArr[j] += (g1 - g2);
+        }
+        for (const ti of t1) { tagMat[i][ti]--; tagMat[j][ti]++; }
+        for (const ti of t2) { tagMat[i][ti]++; tagMat[j][ti]--; }
       }
     }
 
@@ -1595,6 +1692,7 @@
       const targetFemale = totalFemale / K;
 
       const allGeneralTags = Array.from(new Set(students.flatMap(s => s.generalTags || [])));
+      const allPrevClasses = Array.from(new Set(students.map(s => s.prevClass || '기본반')));
 
       let globalBestAssignment = null;
       let globalLowestCost = Infinity;
@@ -1644,7 +1742,7 @@
           balanceWeightedCapacities(currentAssignment, newClassNames, separationPairs, groupByStudentId);
 
           let currentCostObj = evaluateAssignmentCost(
-            currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec
+            currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec, allPrevClasses
           );
           let localBestCost = currentCostObj.totalCost;
           let localBestAssignment = new Map();
@@ -1703,7 +1801,7 @@
             s2.assignedClass = c1Name;
 
             const newCostObj = evaluateAssignmentCost(
-              currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec
+              currentAssignment, newClassNames, targetWeighted, targetMale, targetFemale, allGeneralTags, separationPairs, sameClassGroups, targetSpec, allPrevClasses
             );
             const delta = newCostObj.totalCost - currentCostObj.totalCost;
 
@@ -1766,7 +1864,37 @@
         resolveSeparationViolationsDirectly(bestAssignment, newClassNames, separationPairs, groupByStudentId);
         resolveNameCollisionsDirectly(bestAssignment, newClassNames, separationPairs, groupByStudentId);
       }
-      balanceGeneralRemarkTags(bestAssignment, newClassNames, allGeneralTags, separationPairs, groupByStudentId);
+      balancePrevClassesAndTags(bestAssignment, newClassNames, allGeneralTags, allPrevClasses, separationPairs, groupByStudentId);
+
+      // 최종 누락/중복 학생 원천 차단 검증 가드
+      const finalSeenIds = new Set();
+      for (const cName of newClassNames) {
+        const cleaned = [];
+        for (const s of (bestAssignment.get(cName) || [])) {
+          if (!finalSeenIds.has(s.id)) {
+            finalSeenIds.add(s.id);
+            s.assignedClass = cName;
+            cleaned.push(s);
+          }
+        }
+        bestAssignment.set(cName, cleaned);
+      }
+      for (const s of students) {
+        if (!finalSeenIds.has(s.id)) {
+          let minCls = newClassNames[0];
+          let minCnt = (bestAssignment.get(minCls) || []).length;
+          for (const cName of newClassNames) {
+            const cnt = (bestAssignment.get(cName) || []).length;
+            if (cnt < minCnt) {
+              minCnt = cnt;
+              minCls = cName;
+            }
+          }
+          s.assignedClass = minCls;
+          bestAssignment.get(minCls).push(s);
+          finalSeenIds.add(s.id);
+        }
+      }
 
       const classesSummary = {};
       let totalCollisions = 0;
@@ -2188,18 +2316,25 @@
               if (!jsonRows || jsonRows.length < 2) continue;
 
               let headerRowIdx = -1;
-              for (let r = 0; r < Math.min(jsonRows.length, 6); r++) {
+              let fallbackHeaderIdx = -1;
+              for (let r = 0; r < Math.min(jsonRows.length, 30); r++) {
                 const row = jsonRows[r];
-                if (Array.isArray(row)) {
-                  const rowStr = row.map(c => norm(String(c || ''))).join(' ');
-                  if (rowStr.includes('이름') || rowStr.includes('성명') || rowStr.includes('학생명') || (rowStr.includes('반') && rowStr.includes('성별'))) {
-                    headerRowIdx = r;
-                    break;
-                  }
+                if (!Array.isArray(row)) continue;
+                const cells = row.map(c => norm(String(c || '')));
+                const nonEmpty = cells.filter(Boolean);
+                if (nonEmpty.length < 2) continue;
+                const hasExactName = cells.some(c => c === '이름' || c === '성명' || c === '학생명' || c === '학생이름');
+                if (hasExactName) {
+                  headerRowIdx = r;
+                  break;
+                }
+                const rowStr = nonEmpty.join(' ');
+                if (fallbackHeaderIdx === -1 && (rowStr.includes('이름') || rowStr.includes('성명') || rowStr.includes('학생명') || (rowStr.includes('반') && rowStr.includes('성별')))) {
+                  fallbackHeaderIdx = r;
                 }
               }
 
-              if (headerRowIdx === -1) headerRowIdx = 0;
+              if (headerRowIdx === -1) headerRowIdx = fallbackHeaderIdx !== -1 ? fallbackHeaderIdx : 0;
 
               const headers = (jsonRows[headerRowIdx] || []).map(h => String(h || '').trim());
 

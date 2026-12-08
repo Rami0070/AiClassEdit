@@ -494,8 +494,20 @@ class ClassOptimizer:
         self.numbering_mode = numbering_mode
         self.K = len(new_class_names)
 
-        # 학생별 파싱 정보 사전 빌드
-        for s in self.students:
+        # 학생별 ID 중복 방지 및 파싱 정보 사전 빌드
+        used_ids = set()
+        for idx, s in enumerate(self.students):
+            sid = str(s.get('id', '')).strip()
+            if not sid or sid in used_ids:
+                seq = idx + 1
+                cand = f"std_{seq}_{s.get('name', '')}"
+                while cand in used_ids:
+                    seq += 1
+                    cand = f"std_{seq}_{s.get('name', '')}"
+                s['id'] = cand
+            used_ids.add(s['id'])
+            if not s.get('prevClass'):
+                s['prevClass'] = '기본반'
             s['surname'], s['firstName'] = parse_korean_name(s.get('name', ''))
             s['tags'] = parse_remark_tags(s.get('remarks', ''))
             s['separateFrom'] = parse_separation_requests(s.get('remarks', ''))
@@ -523,16 +535,21 @@ class ClassOptimizer:
         boy_counts = [0] * self.K
         girl_counts = [0] * self.K
         total_counts = [0] * self.K
+        init_prev_counts = [defaultdict(int) for _ in range(self.K)]
+
+        def _add_init(c_idx, st):
+            assignment[self.new_classes[c_idx]].append(st['id'])
+            total_counts[c_idx] += 1
+            if st.get('gender') == '여':
+                girl_counts[c_idx] += 1
+            else:
+                boy_counts[c_idx] += 1
+            init_prev_counts[c_idx][st.get('prevClass') or '기본반'] += 1
 
         # 특수아동: 가장 마지막 반(K-1)부터 역순으로 한 명씩 골고루 배치
         for idx, sp in enumerate(special_students):
             target_idx = self.K - 1 - (idx % self.K)
-            assignment[self.new_classes[target_idx]].append(sp['id'])
-            total_counts[target_idx] += 1
-            if sp.get('gender') == '여':
-                girl_counts[target_idx] += 1
-            else:
-                boy_counts[target_idx] += 1
+            _add_init(target_idx, sp)
 
         total_special = len(special_students)
         base_spec = total_special // self.K
@@ -543,8 +560,11 @@ class ClassOptimizer:
             curr = start_offset % self.K
             direction = 1
             for s in student_list:
+                p_cls = s.get('prevClass') or '기본반'
                 keys = [
-                    (total_counts[i], girl_counts[i]) if is_girl else (boy_counts[i], total_counts[i])
+                    (total_counts[i], girl_counts[i], init_prev_counts[i][p_cls])
+                    if is_girl
+                    else (boy_counts[i], total_counts[i], init_prev_counts[i][p_cls])
                     for i in range(self.K)
                 ]
                 best_key = min(keys)
@@ -576,12 +596,7 @@ class ClassOptimizer:
                             else:
                                 curr -= 1
 
-                assignment[self.new_classes[chosen]].append(s['id'])
-                total_counts[chosen] += 1
-                if s.get('gender') == '여':
-                    girl_counts[chosen] += 1
-                else:
-                    boy_counts[chosen] += 1
+                _add_init(chosen, s)
 
         balanced_snake_assign(regular_boys, 0, False)
         balanced_snake_assign(regular_girls, 1 if self.K > 1 else 0, True)
@@ -642,13 +657,18 @@ class ClassOptimizer:
 
         student_general_tags = {s['id']: parse_general_remark_tags(s.get('remarks', '')) for s in self.students}
         global_tag_totals = defaultdict(int)
+        global_prev_totals = defaultdict(int)
         total_gen_rem_students = 0
-        for sid, gt in student_general_tags.items():
+        for s in self.students:
+            sid = s['id']
+            gt = student_general_tags[sid]
             if gt:
                 total_gen_rem_students += 1
             for t in gt:
                 global_tag_totals[t] += 1
+            global_prev_totals[s.get('prevClass') or '기본반'] += 1
         balanced_tags = list(global_tag_totals.keys())
+        all_prev_keys = list(global_prev_totals.keys())
         avg_gen_rem = (total_gen_rem_students / self.K) if self.K else 0
         global_avg_score = (sum(s.get('score', 0) for s in self.students) / len(self.students)) if self.students else 0
 
@@ -656,6 +676,7 @@ class ClassOptimizer:
             total_penalty = 0
             class_students = {c: [id_to_student[sid] for sid in assignment[c]] for c in self.new_classes}
             class_tag_maps = []
+            class_prev_maps = []
 
             for ci, c in enumerate(self.new_classes):
                 stds = class_students[c]
@@ -685,11 +706,13 @@ class ClassOptimizer:
                 weighted_count = len(stds) + special_count
                 total_penalty += abs(weighted_count - avg_weighted) * 5000
 
-                # 일반 비고 특이사항 분포 및 성적 균등
+                # 기존반/일반 비고 특이사항 분포 및 성적 균등
                 t_map = defaultdict(int)
+                p_map = defaultdict(int)
                 gen_cnt = 0
                 score_sum = 0
                 for s in stds:
+                    p_map[s.get('prevClass') or '기본반'] += 1
                     gt = student_general_tags[s['id']]
                     if gt:
                         gen_cnt += 1
@@ -697,9 +720,23 @@ class ClassOptimizer:
                         t_map[t] += 1
                     score_sum += s.get('score', 0)
                 class_tag_maps.append(t_map)
+                class_prev_maps.append(p_map)
                 total_penalty += ((gen_cnt - avg_gen_rem) ** 2) * 12000
                 if stds:
                     total_penalty += (((score_sum / len(stds)) - global_avg_score) ** 2) * 50
+
+            for p_cls in all_prev_keys:
+                tot_p = global_prev_totals[p_cls]
+                mean_p = tot_p / self.K
+                floor_p = tot_p // self.K
+                ceil_p = (tot_p + self.K - 1) // self.K
+                for ci in range(self.K):
+                    cnt = class_prev_maps[ci][p_cls]
+                    total_penalty += ((cnt - mean_p) ** 2) * 18000
+                    if cnt > ceil_p:
+                        total_penalty += (cnt - ceil_p) * 30000
+                    elif cnt < floor_p:
+                        total_penalty += (floor_p - cnt) * 30000
 
             for tag in balanced_tags:
                 mean_t = global_tag_totals[tag] / self.K
@@ -904,32 +941,41 @@ class ClassOptimizer:
         # 특수아동 관련 규칙 최우선 보장 재검증
         enforce_special_rules()
 
-        # 비고란 특이사항 항목별 + 총 보유 인원 확정 균등 분산 패스
-        if self.K >= 2 and total_gen_rem_students > 0:
-            def calc_tag_cost():
-                cost = 0
-                t_counts = []
-                for cl in self.new_classes:
-                    ids = assignment[cl]
-                    tm = defaultdict(int)
-                    gen_cnt = 0
-                    score_sum = 0
-                    for sid in ids:
-                        gt = student_general_tags[sid]
-                        if gt:
-                            gen_cnt += 1
-                        for t in gt:
-                            tm[t] += 1
-                        score_sum += id_to_student[sid].get('score', 0)
-                    t_counts.append(tm)
-                    cost += ((gen_cnt - avg_gen_rem) ** 2) * 12000
-                    if ids:
-                        cost += (((score_sum / len(ids)) - global_avg_score) ** 2) * 50
-                for tag in balanced_tags:
-                    mean_t = global_tag_totals[tag] / self.K
-                    for ci in range(self.K):
-                        cost += ((t_counts[ci][tag] - mean_t) ** 2) * 20000
-                return cost
+        # 기존반 균등 분배 + 비고란 특이사항 항목별·총량 확정 균등 분산 패스 (O(1) 델타)
+        if self.K >= 2 and (total_gen_rem_students > 0 or len(all_prev_keys) > 1):
+            p_idx_map = {p: i for i, p in enumerate(all_prev_keys)}
+            t_idx_map = {t: i for i, t in enumerate(balanced_tags)}
+            P, T = len(all_prev_keys), len(balanced_tags)
+            prev_mat = [[0] * P for _ in range(self.K)]
+            tag_mat = [[0] * T for _ in range(self.K)]
+            gen_rem_arr = [0] * self.K
+            score_sum_arr = [0.0] * self.K
+
+            std_prev_idx = {s['id']: p_idx_map[s.get('prevClass') or '기본반'] for s in self.students}
+            std_tag_idxs = {s['id']: [t_idx_map[t] for t in student_general_tags[s['id']]] for s in self.students}
+
+            for ci, cl in enumerate(self.new_classes):
+                for sid in assignment[cl]:
+                    prev_mat[ci][std_prev_idx[sid]] += 1
+                    t_arr = std_tag_idxs[sid]
+                    if t_arr:
+                        gen_rem_arr[ci] += 1
+                    for ti in t_arr:
+                        tag_mat[ci][ti] += 1
+                    score_sum_arr[ci] += id_to_student[sid].get('score', 0)
+
+            prev_means = [global_prev_totals[p] / self.K for p in all_prev_keys]
+            prev_floors = [global_prev_totals[p] // self.K for p in all_prev_keys]
+            prev_ceils = [(global_prev_totals[p] + self.K - 1) // self.K for p in all_prev_keys]
+            tag_means = [global_tag_totals[t] / self.K for t in balanced_tags]
+
+            def prev_term(cnt, pi):
+                c = ((cnt - prev_means[pi]) ** 2) * 18000
+                if cnt > prev_ceils[pi]:
+                    c += (cnt - prev_ceils[pi]) * 30000
+                elif cnt < prev_floors[pi]:
+                    c += (prev_floors[pi] - cnt) * 30000
+                return c
 
             def can_place_no_conflict(std_id, target_class, leaving_id):
                 st = id_to_student[std_id]
@@ -943,46 +989,107 @@ class ClassOptimizer:
                         return False
                 return True
 
-            cur_tag_cost = calc_tag_cost()
-            for _ in range(80):
+            for _ in range(150):
                 best_swap = None
-                best_new_cost = cur_tag_cost - 1e-6
+                best_delta = -1e-6
                 for ci in range(self.K):
                     c_a = self.new_classes[ci]
-                    for sid_a in list(assignment[c_a]):
+                    list_a = assignment[c_a]
+                    len_a = len(list_a)
+                    if not len_a:
+                        continue
+                    for idx_a, sid_a in enumerate(list_a):
                         std_a = id_to_student[sid_a]
-                        if std_a['isSpecial'] or sid_a in all_group_ids or not student_general_tags[sid_a]:
+                        if std_a['isSpecial'] or sid_a in all_group_ids:
                             continue
-                        for cj in range(self.K):
-                            if ci == cj:
-                                continue
+                        p_a = std_prev_idx[sid_a]
+                        t_a = std_tag_idxs[sid_a]
+                        g_a = 1 if t_a else 0
+                        for cj in range(ci + 1, self.K):
                             c_b = self.new_classes[cj]
-                            for sid_b in list(assignment[c_b]):
+                            list_b = assignment[c_b]
+                            len_b = len(list_b)
+                            if not len_b:
+                                continue
+                            for idx_b, sid_b in enumerate(list_b):
                                 std_b = id_to_student[sid_b]
                                 if std_b['isSpecial'] or sid_b in all_group_ids or std_b['gender'] != std_a['gender']:
                                     continue
+                                p_b = std_prev_idx[sid_b]
+                                t_b = std_tag_idxs[sid_b]
+                                g_b = 1 if t_b else 0
+                                if g_a == 0 and g_b == 0 and p_a == p_b:
+                                    continue
                                 if not can_place_no_conflict(sid_a, c_b, sid_b) or not can_place_no_conflict(sid_b, c_a, sid_a):
                                     continue
-                                assignment[c_a].remove(sid_a)
-                                assignment[c_b].remove(sid_b)
-                                assignment[c_a].append(sid_b)
-                                assignment[c_b].append(sid_a)
-                                cand_cost = calc_tag_cost()
-                                assignment[c_a].remove(sid_b)
-                                assignment[c_b].remove(sid_a)
-                                assignment[c_a].append(sid_a)
-                                assignment[c_b].append(sid_b)
-                                if cand_cost < best_new_cost:
-                                    best_new_cost = cand_cost
-                                    best_swap = (c_a, c_b, sid_a, sid_b)
+
+                                delta = 0.0
+                                if p_a != p_b:
+                                    delta += prev_term(prev_mat[ci][p_a] - 1, p_a) - prev_term(prev_mat[ci][p_a], p_a)
+                                    delta += prev_term(prev_mat[cj][p_a] + 1, p_a) - prev_term(prev_mat[cj][p_a], p_a)
+                                    delta += prev_term(prev_mat[ci][p_b] + 1, p_b) - prev_term(prev_mat[ci][p_b], p_b)
+                                    delta += prev_term(prev_mat[cj][p_b] - 1, p_b) - prev_term(prev_mat[cj][p_b], p_b)
+                                if g_a != g_b:
+                                    dg = g_b - g_a
+                                    delta += (((gen_rem_arr[ci] + dg - avg_gen_rem) ** 2) - ((gen_rem_arr[ci] - avg_gen_rem) ** 2)) * 12000
+                                    delta += (((gen_rem_arr[cj] - dg - avg_gen_rem) ** 2) - ((gen_rem_arr[cj] - avg_gen_rem) ** 2)) * 12000
+                                for ti in t_a:
+                                    if ti not in t_b:
+                                        m = tag_means[ti]
+                                        delta += (((tag_mat[ci][ti] - 1 - m) ** 2) - ((tag_mat[ci][ti] - m) ** 2)) * 20000
+                                        delta += (((tag_mat[cj][ti] + 1 - m) ** 2) - ((tag_mat[cj][ti] - m) ** 2)) * 20000
+                                for ti in t_b:
+                                    if ti not in t_a:
+                                        m = tag_means[ti]
+                                        delta += (((tag_mat[ci][ti] + 1 - m) ** 2) - ((tag_mat[ci][ti] - m) ** 2)) * 20000
+                                        delta += (((tag_mat[cj][ti] - 1 - m) ** 2) - ((tag_mat[cj][ti] - m) ** 2)) * 20000
+                                sc_diff = std_b.get('score', 0) - std_a.get('score', 0)
+                                if sc_diff:
+                                    old_a, new_a = score_sum_arr[ci] / len_a, (score_sum_arr[ci] + sc_diff) / len_a
+                                    old_b, new_b = score_sum_arr[cj] / len_b, (score_sum_arr[cj] - sc_diff) / len_b
+                                    delta += (((new_a - global_avg_score) ** 2) - ((old_a - global_avg_score) ** 2)) * 50
+                                    delta += (((new_b - global_avg_score) ** 2) - ((old_b - global_avg_score) ** 2)) * 50
+
+                                if delta < best_delta:
+                                    best_delta = delta
+                                    best_swap = (ci, cj, idx_a, idx_b, sid_a, sid_b)
+
                 if not best_swap:
                     break
-                c_a, c_b, sid_a, sid_b = best_swap
-                assignment[c_a].remove(sid_a)
-                assignment[c_b].remove(sid_b)
-                assignment[c_a].append(sid_b)
-                assignment[c_b].append(sid_a)
-                cur_tag_cost = best_new_cost
+                ci, cj, idx_a, idx_b, sid_a, sid_b = best_swap
+                assignment[self.new_classes[ci]][idx_a] = sid_b
+                assignment[self.new_classes[cj]][idx_b] = sid_a
+                p_a, p_b = std_prev_idx[sid_a], std_prev_idx[sid_b]
+                if p_a != p_b:
+                    prev_mat[ci][p_a] -= 1; prev_mat[cj][p_a] += 1
+                    prev_mat[ci][p_b] += 1; prev_mat[cj][p_b] -= 1
+                t_a, t_b = std_tag_idxs[sid_a], std_tag_idxs[sid_b]
+                g_a, g_b = (1 if t_a else 0), (1 if t_b else 0)
+                if g_a != g_b:
+                    gen_rem_arr[ci] += (g_b - g_a)
+                    gen_rem_arr[cj] += (g_a - g_b)
+                for ti in t_a:
+                    tag_mat[ci][ti] -= 1; tag_mat[cj][ti] += 1
+                for ti in t_b:
+                    tag_mat[ci][ti] += 1; tag_mat[cj][ti] -= 1
+                sc_diff = id_to_student[sid_b].get('score', 0) - id_to_student[sid_a].get('score', 0)
+                score_sum_arr[ci] += sc_diff
+                score_sum_arr[cj] -= sc_diff
+
+        # 최종 누락/중복 학생 원천 차단 검증 가드
+        final_seen_ids = set()
+        for c in self.new_classes:
+            cleaned = []
+            for sid in assignment[c]:
+                if sid in id_to_student and sid not in final_seen_ids:
+                    final_seen_ids.add(sid)
+                    cleaned.append(sid)
+            assignment[c] = cleaned
+        for s in self.students:
+            if s['id'] not in final_seen_ids:
+                min_cls = min(self.new_classes, key=lambda cl: len(assignment[cl]))
+                assignment[min_cls].append(s['id'])
+                final_seen_ids.add(s['id'])
 
         # 3. 진급반 번호 부여
         result_classes = {}
@@ -1261,17 +1368,41 @@ class SmartClassApp(tk.Tk):
             for sheet_name, rows in sheets_data.items():
                 if not rows:
                     continue
-                header = rows[0]
+                header_idx = 0
+                fallback_idx = -1
+                for ri, cand_row in enumerate(rows[:30]):
+                    non_empty = [str(x).strip().replace(' ', '').replace('-', '').replace('_', '') for x in cand_row if str(x).strip()]
+                    if len(non_empty) < 2:
+                        continue
+                    if any(x in ('이름', '성명', '학생명', '학생이름') for x in non_empty):
+                        header_idx = ri
+                        break
+                    if fallback_idx == -1 and any(('이름' in x or '성명' in x) for x in non_empty):
+                        fallback_idx = ri
+                if header_idx == 0 and fallback_idx != -1:
+                    header_idx = fallback_idx
+
+                header = rows[header_idx]
                 col_map = {}
                 for idx, col in enumerate(header):
                     c_str = str(col).strip()
-                    col_map[c_str] = idx
+                    c_clean = c_str.replace(' ', '').replace('-', '').replace('_', '')
+                    if c_str and c_str not in col_map:
+                        col_map[c_str] = idx
+                    if c_clean in ('반', '학급', '기존반', '현재반', '이전반', '소속반', '반(이전반)') and '반' not in col_map:
+                        col_map['반'] = idx
+                    elif c_clean in ('번호', '순번', '학번', '번호(이전반번호)') and '번호' not in col_map:
+                        col_map['번호'] = idx
+                    elif c_clean in ('이름', '성명', '학생명', '학생이름') and '이름' not in col_map:
+                        col_map['이름'] = idx
+                for idx, col in enumerate(header):
+                    c_str = str(col).strip()
                     if '반' in c_str and '진급' not in c_str and '반' not in col_map:
                         col_map['반'] = idx
                     if '번호' in c_str and '새번호' not in c_str and '번호' not in col_map:
                         col_map['번호'] = idx
 
-                for row in rows[1:]:
+                for row in rows[header_idx + 1:]:
                     if not row or not any(row):
                         continue
                     col_name = col_map.get('이름', col_map.get('성명', 1 if '반' not in col_map else 2))

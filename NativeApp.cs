@@ -255,6 +255,8 @@ namespace SmartClassAssigner
     // =========================================================
     public static class ExcelManager
     {
+        private static long _globalRecordSeq = 0;
+
         public static Dictionary<string, List<StudentRecord>> ReadXlsx(string filePath)
         {
             var result = new Dictionary<string, List<StudentRecord>>();
@@ -398,9 +400,21 @@ namespace SmartClassAssigner
                         wbDoc = LoadXmlDoc(stream);
                     }
 
+                    List<ZipArchiveEntry> orderedSheetEntries = new List<ZipArchiveEntry>();
+                    foreach (var entry in zip.Entries)
+                    {
+                        string fn = entry.FullName.Replace('\\', '/');
+                        if (fn.IndexOf("worksheets/", StringComparison.OrdinalIgnoreCase) >= 0 && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                        {
+                            orderedSheetEntries.Add(entry);
+                        }
+                    }
+                    orderedSheetEntries.Sort((a, b) => string.Compare(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase));
+
+                    int sheetPos = 0;
                     foreach (XmlNode sNode in GetElementsByLocalName(wbDoc, "sheet"))
                     {
-                        string sheetName = GetAttr(sNode, "name") ?? "1반";
+                        string sheetName = GetAttr(sNode, "name") ?? ((sheetPos + 1) + "반");
                         string rId = GetAttr(sNode, "r:id");
                         if (string.IsNullOrEmpty(rId)) rId = GetAttr(sNode, "id");
 
@@ -411,6 +425,10 @@ namespace SmartClassAssigner
                         }
 
                         ZipArchiveEntry sheetEntry = !string.IsNullOrEmpty(sheetPath) ? FindEntryIgnoreCase(zip, sheetPath) : null;
+                        if (sheetEntry == null && sheetPos < orderedSheetEntries.Count)
+                        {
+                            sheetEntry = orderedSheetEntries[sheetPos];
+                        }
                         if (sheetEntry != null)
                         {
                             var rows = ExtractWorksheetRows(sheetEntry, sharedStrings);
@@ -423,6 +441,7 @@ namespace SmartClassAssigner
                                 result[uniqueKey] = students;
                             }
                         }
+                        sheetPos++;
                     }
                 }
 
@@ -570,6 +589,8 @@ namespace SmartClassAssigner
             Dictionary<int, string> colHeaders = new Dictionary<int, string>();
 
             int scanLimit = Math.Min(30, rows.Count);
+            int fallbackHeaderIdx = -1;
+            Dictionary<int, string> fallbackHeaders = null;
             for (int ri = 0; ri < scanLimit; ri++)
             {
                 var tempHeaders = new Dictionary<int, string>();
@@ -579,27 +600,46 @@ namespace SmartClassAssigner
                     if (!string.IsNullOrEmpty(val)) tempHeaders[kv.Key] = val;
                 }
 
-                bool hasName = false;
+                bool hasExactName = false;
+                bool hasPartialName = false;
+                bool hasCompanionHeader = false;
                 if (tempHeaders.Count >= 2)
                 {
                     foreach (var val in tempHeaders.Values)
                     {
                         string clean = val.Replace(" ", "").Replace("-", "").Replace("_", "");
-                        if (clean == "이름" || clean == "성명" || clean == "학생명" || clean == "학생이름" ||
-                            clean.Contains("이름") || clean.Contains("성명"))
+                        if (clean == "이름" || clean == "성명" || clean == "학생명" || clean == "학생이름")
                         {
-                            hasName = true;
-                            break;
+                            hasExactName = true;
+                        }
+                        else if (clean.Contains("이름") || clean.Contains("성명"))
+                        {
+                            hasPartialName = true;
+                        }
+                        if (clean == "번호" || clean == "성별" || clean == "반" || clean == "학급" || clean == "국어" || clean == "수학" || clean == "합계" || clean == "석차" || clean == "비고")
+                        {
+                            hasCompanionHeader = true;
                         }
                     }
                 }
 
-                if (hasName)
+                if (hasExactName)
                 {
                     headerRowIdx = ri;
                     colHeaders = tempHeaders;
                     break;
                 }
+                if (fallbackHeaderIdx == -1 && hasPartialName && hasCompanionHeader)
+                {
+                    fallbackHeaderIdx = ri;
+                    fallbackHeaders = tempHeaders;
+                }
+            }
+
+            if (headerRowIdx == -1 && fallbackHeaderIdx != -1)
+            {
+                headerRowIdx = fallbackHeaderIdx;
+                colHeaders = fallbackHeaders;
             }
 
             if (headerRowIdx == -1)
@@ -612,13 +652,28 @@ namespace SmartClassAssigner
             }
 
             int colClass = -1, colNum = -1, colName = -1, colGender = -1, colKor = -1, colMath = -1, colRank = -1, colScore = -1, colRemarks = -1;
+            // 1차: 정확 일치 우선 탐색 (부분 일치로 인한 오탐 방지)
             foreach (var kv in colHeaders)
             {
                 string h = kv.Value.Replace(" ", "").Replace("-", "").Replace("_", "");
-                if ((h == "반" || h == "학급" || h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반") || h.Contains("소속반") || (h.EndsWith("반") && !h.Contains("진급") && !h.Contains("배정") && !h.Contains("일반"))) && colClass == -1) colClass = kv.Key;
-                else if ((h.Contains("번호") || h.Contains("순번") || h == "번" || h.Contains("학번")) && !h.Contains("새번호") && !h.Contains("진급번호") && colNum == -1) colNum = kv.Key;
+                if ((h == "반" || h == "학급" || h == "기존반" || h == "현재반" || h == "이전반" || h == "소속반" || h == "반(이전반)") && colClass == -1) colClass = kv.Key;
+                else if ((h == "번호" || h == "순번" || h == "번" || h == "학번" || h == "번호(이전반번호)") && colNum == -1) colNum = kv.Key;
+                else if ((h == "이름" || h == "성명" || h == "학생명" || h == "학생이름") && colName == -1) colName = kv.Key;
+                else if ((h == "성별" || h == "성" || h == "남녀") && colGender == -1) colGender = kv.Key;
+                else if (h == "국어" && colKor == -1) colKor = kv.Key;
+                else if (h == "수학" && colMath == -1) colMath = kv.Key;
+                else if ((h == "석차" || h == "등수" || h == "순위") && colRank == -1) colRank = kv.Key;
+                else if ((h == "합계" || h == "총점") && colScore == -1) colScore = kv.Key;
+                else if ((h == "비고" || h == "특이사항" || h == "메모") && colRemarks == -1) colRemarks = kv.Key;
+            }
+            // 2차: 부분 일치 보조 탐색
+            foreach (var kv in colHeaders)
+            {
+                string h = kv.Value.Replace(" ", "").Replace("-", "").Replace("_", "");
+                if ((h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반") || h.Contains("소속반") || (h.EndsWith("반") && !h.Contains("진급") && !h.Contains("배정") && !h.Contains("일반"))) && colClass == -1) colClass = kv.Key;
+                else if ((h.Contains("번호") || h.Contains("순번") || h.Contains("학번")) && !h.Contains("새번호") && !h.Contains("진급번호") && colNum == -1) colNum = kv.Key;
                 else if ((h.Contains("이름") || h.Contains("성명") || h.Contains("학생명")) && colName == -1) colName = kv.Key;
-                else if ((h.Contains("성별") || h == "성" || h.Contains("남녀")) && colGender == -1) colGender = kv.Key;
+                else if ((h.Contains("성별") || h.Contains("남녀")) && colGender == -1) colGender = kv.Key;
                 else if (h.Contains("국어") && colKor == -1) colKor = kv.Key;
                 else if (h.Contains("수학") && colMath == -1) colMath = kv.Key;
                 else if ((h.Contains("석차") || h.Contains("등수") || h.Contains("순위")) && colRank == -1) colRank = kv.Key;
@@ -687,9 +742,10 @@ namespace SmartClassAssigner
                 double.TryParse(mathStr, NumberStyles.Any, CultureInfo.InvariantCulture, out math);
                 if (score <= 0 && (kor > 0 || math > 0)) score = kor + math;
 
+                long uniqueSeq = System.Threading.Interlocked.Increment(ref _globalRecordSeq);
                 StudentRecord std = new StudentRecord
                 {
-                    Id = prevClass + "_" + prevNum + "_" + name + "_" + r,
+                    Id = "std_" + uniqueSeq + "_" + prevClass + "_" + name,
                     PrevClass = prevClass,
                     PrevNumber = prevNum,
                     Name = name,
@@ -1754,9 +1810,23 @@ namespace SmartClassAssigner
         {
             Dictionary<string, List<string>> assignment = new Dictionary<string, List<string>>();
             foreach (var c in newClasses) assignment[c] = new List<string>();
+            if (K == 0) return new Dictionary<string, List<StudentRecord>>();
 
-            foreach (var s in students)
+            // 학생 ID 중복 원천 차단 및 기본값 정규화
+            HashSet<string> usedIds = new HashSet<string>();
+            for (int i = 0; i < students.Count; i++)
             {
+                var s = students[i];
+                if (string.IsNullOrEmpty(s.Id) || usedIds.Contains(s.Id))
+                {
+                    string baseId = "std_" + (i + 1) + "_" + (s.Name ?? "");
+                    string candId = baseId;
+                    int dupSuffix = 2;
+                    while (usedIds.Contains(candId)) candId = baseId + "_" + (dupSuffix++);
+                    s.Id = candId;
+                }
+                usedIds.Add(s.Id);
+                if (string.IsNullOrEmpty(s.PrevClass)) s.PrevClass = "기본반";
                 if (!s.IsSpecial && NameParser.IsSpecialStudent(s.Remarks)) s.IsSpecial = true;
             }
 
@@ -1779,16 +1849,25 @@ namespace SmartClassAssigner
             int[] boyCounts = new int[K];
             int[] girlCounts = new int[K];
             int[] totalCounts = new int[K];
+            Dictionary<string, int>[] initPrevCounts = new Dictionary<string, int>[K];
+            for (int i = 0; i < K; i++) initPrevCounts[i] = new Dictionary<string, int>();
+
+            Action<int, StudentRecord> addInitStudent = (classIdx, s) =>
+            {
+                assignment[newClasses[classIdx]].Add(s.Id);
+                totalCounts[classIdx]++;
+                if (s.Gender == "여") girlCounts[classIdx]++;
+                else boyCounts[classIdx]++;
+                string pCls = s.PrevClass ?? "기본반";
+                if (!initPrevCounts[classIdx].ContainsKey(pCls)) initPrevCounts[classIdx][pCls] = 0;
+                initPrevCounts[classIdx][pCls]++;
+            };
 
             // 특수아동: 가장 마지막 반(K-1)부터 역순(K-1, K-2, ..., 0)으로 한 명씩 골고루 배치
             for (int i = 0; i < specialStudents.Count; i++)
             {
                 int targetIdx = K - 1 - (i % K);
-                var sp = specialStudents[i];
-                assignment[newClasses[targetIdx]].Add(sp.Id);
-                totalCounts[targetIdx]++;
-                if (sp.Gender == "여") girlCounts[targetIdx]++;
-                else boyCounts[targetIdx]++;
+                addInitStudent(targetIdx, specialStudents[i]);
             }
 
             int totalSpecial = specialStudents.Count;
@@ -1807,31 +1886,37 @@ namespace SmartClassAssigner
                 int dir = 1;
                 foreach (var s in list)
                 {
-                    // 현재 최소 키(남학생은 (남자수, 총원), 여학생은 (총원, 여자수))를 가진 반 탐색
+                    string pCls = s.PrevClass ?? "기본반";
+                    // (1차: 성별/총원, 2차: 총원/여학생, 3차: 동일 이전반 인원수 최소)
                     int bestPrimary = int.MaxValue;
                     int bestSecondary = int.MaxValue;
+                    int bestPrevCnt = int.MaxValue;
                     for (int i = 0; i < K; i++)
                     {
                         int p = isGirl ? totalCounts[i] : boyCounts[i];
                         int sec = isGirl ? girlCounts[i] : totalCounts[i];
-                        if (p < bestPrimary || (p == bestPrimary && sec < bestSecondary))
+                        int pc = initPrevCounts[i].ContainsKey(pCls) ? initPrevCounts[i][pCls] : 0;
+                        if (p < bestPrimary ||
+                            (p == bestPrimary && sec < bestSecondary) ||
+                            (p == bestPrimary && sec == bestSecondary && pc < bestPrevCnt))
                         {
                             bestPrimary = p;
                             bestSecondary = sec;
+                            bestPrevCnt = pc;
                         }
                     }
 
-                    // 스네이크 커서 위치부터 진행 방향으로 최소 키 반 선택
+                    // 스네이크 커서 위치부터 진행 방향으로 최적 반 선택
                     int chosen = -1;
                     for (int step = 0; step < K * 2; step++)
                     {
                         int idx = curr;
                         int p = isGirl ? totalCounts[idx] : boyCounts[idx];
                         int sec = isGirl ? girlCounts[idx] : totalCounts[idx];
-                        if (p == bestPrimary && sec == bestSecondary && chosen == -1)
+                        int pc = initPrevCounts[idx].ContainsKey(pCls) ? initPrevCounts[idx][pCls] : 0;
+                        if (p == bestPrimary && sec == bestSecondary && pc == bestPrevCnt && chosen == -1)
                         {
                             chosen = idx;
-                            // 커서를 다음 스네이크 위치로 이동 후 종료
                             if (K > 1)
                             {
                                 if (dir == 1) { if (curr == K - 1) dir = -1; else curr++; }
@@ -1847,10 +1932,7 @@ namespace SmartClassAssigner
                     }
                     if (chosen == -1) chosen = 0;
 
-                    assignment[newClasses[chosen]].Add(s.Id);
-                    totalCounts[chosen]++;
-                    if (s.Gender == "여") girlCounts[chosen]++;
-                    else boyCounts[chosen]++;
+                    addInitStudent(chosen, s);
                 }
             };
 
@@ -1947,9 +2029,10 @@ namespace SmartClassAssigner
 
             double avgWeighted = K > 0 ? ((double)(students.Count + totalSpecial) / K) : 0;
 
-            // 일반 비고 특이사항 태그 사전 구축 (쌍생아, 같은반/동반, 특수아동, 분리요청 제외)
+            // 일반 비고 특이사항 태그 + 이전반 인원 사전 구축
             Dictionary<string, List<string>> studentGeneralTags = new Dictionary<string, List<string>>();
             Dictionary<string, int> globalTagTotals = new Dictionary<string, int>();
+            Dictionary<string, int> globalPrevTotals = new Dictionary<string, int>();
             int totalGeneralRemarkStudents = 0;
             double totalScoreAll = 0;
             foreach (var s in students)
@@ -1962,9 +2045,13 @@ namespace SmartClassAssigner
                     if (!globalTagTotals.ContainsKey(t)) globalTagTotals[t] = 0;
                     globalTagTotals[t]++;
                 }
+                string pCls = s.PrevClass ?? "기본반";
+                if (!globalPrevTotals.ContainsKey(pCls)) globalPrevTotals[pCls] = 0;
+                globalPrevTotals[pCls]++;
                 totalScoreAll += s.Score;
             }
             List<string> balancedTags = new List<string>(globalTagTotals.Keys);
+            List<string> allPrevClassKeys = new List<string>(globalPrevTotals.Keys);
             double avgGenRemPerClass = K > 0 ? ((double)totalGeneralRemarkStudents / K) : 0;
             double globalAvgScore = students.Count > 0 ? (totalScoreAll / students.Count) : 0;
 
@@ -1972,6 +2059,7 @@ namespace SmartClassAssigner
             {
                 double penalty = 0;
                 Dictionary<string, int>[] classTagMaps = new Dictionary<string, int>[K];
+                Dictionary<string, int>[] classPrevMaps = new Dictionary<string, int>[K];
                 for (int ci = 0; ci < K; ci++)
                 {
                     string c = newClasses[ci];
@@ -1980,7 +2068,9 @@ namespace SmartClassAssigner
                     int mCount = 0, fCount = 0, specCount = 0, genRemCount = 0;
                     double classScoreSum = 0;
                     var tagMap = new Dictionary<string, int>();
+                    var prevMap = new Dictionary<string, int>();
                     classTagMaps[ci] = tagMap;
+                    classPrevMaps[ci] = prevMap;
 
                     foreach (var id in ids)
                     {
@@ -1988,6 +2078,10 @@ namespace SmartClassAssigner
                         if (s.Gender == "여") fCount++; else mCount++;
                         if (s.IsSpecial) specCount++;
                         classScoreSum += s.Score;
+
+                        string pCls = s.PrevClass ?? "기본반";
+                        if (!prevMap.ContainsKey(pCls)) prevMap[pCls] = 0;
+                        prevMap[pCls]++;
 
                         var gTags = studentGeneralTags[id];
                         if (gTags.Count > 0) genRemCount++;
@@ -2034,6 +2128,22 @@ namespace SmartClassAssigner
                     {
                         double cAvg = classScoreSum / ids.Count;
                         penalty += Math.Pow(cAvg - globalAvgScore, 2) * 50;
+                    }
+                }
+
+                // 기존반(이전반) 인원 균등 분산
+                foreach (var pCls in allPrevClassKeys)
+                {
+                    int totP = globalPrevTotals[pCls];
+                    double meanPrev = (double)totP / K;
+                    int floorPrev = totP / K;
+                    int ceilPrev = (totP + K - 1) / K;
+                    for (int ci = 0; ci < K; ci++)
+                    {
+                        int cnt = classPrevMaps[ci].ContainsKey(pCls) ? classPrevMaps[ci][pCls] : 0;
+                        penalty += Math.Pow(cnt - meanPrev, 2) * 18000;
+                        if (cnt > ceilPrev) penalty += (cnt - ceilPrev) * 30000;
+                        else if (cnt < floorPrev) penalty += (floorPrev - cnt) * 30000;
                     }
                 }
 
@@ -2476,47 +2586,64 @@ namespace SmartClassAssigner
                 if (!improved) break;
             }
 
-            // 비고란 특이사항 항목별 + 총 보유 인원 확정 균등 분산 패스 (하드 제약/성비/정원 100% 보존)
-            if (K >= 2 && totalGeneralRemarkStudents > 0)
+            // 기존반 균등 분배 + 비고란 특이사항 항목별·총량 확정 균등 분산 패스 (O(1) 델타 평가, 하드 제약/성비/정원 100% 보존)
+            if (K >= 2 && (totalGeneralRemarkStudents > 0 || allPrevClassKeys.Count > 1))
             {
-                Func<double> calcTagBalanceCost = () =>
+                int P = allPrevClassKeys.Count;
+                int T = balancedTags.Count;
+                Dictionary<string, int> prevIdxMap = new Dictionary<string, int>();
+                for (int pi = 0; pi < P; pi++) prevIdxMap[allPrevClassKeys[pi]] = pi;
+                Dictionary<string, int> tagIdxMap = new Dictionary<string, int>();
+                for (int ti = 0; ti < T; ti++) tagIdxMap[balancedTags[ti]] = ti;
+
+                int[,] prevMat = new int[K, P];
+                int[,] tagMat = new int[K, T];
+                int[] genRemArr = new int[K];
+                double[] scoreSumArr = new double[K];
+
+                Dictionary<string, int> stdPrevIdx = new Dictionary<string, int>();
+                Dictionary<string, int[]> stdTagIdxs = new Dictionary<string, int[]>();
+
+                foreach (var s in students)
                 {
-                    double cost = 0;
-                    Dictionary<string, int>[] tagCounts = new Dictionary<string, int>[K];
-                    for (int ci = 0; ci < K; ci++)
+                    stdPrevIdx[s.Id] = prevIdxMap[s.PrevClass ?? "기본반"];
+                    var gt = studentGeneralTags[s.Id];
+                    int[] arr = new int[gt.Count];
+                    for (int k = 0; k < gt.Count; k++) arr[k] = tagIdxMap[gt[k]];
+                    stdTagIdxs[s.Id] = arr;
+                }
+
+                for (int ci = 0; ci < K; ci++)
+                {
+                    foreach (var sid in assignment[newClasses[ci]])
                     {
-                        var ids = assignment[newClasses[ci]];
-                        var tm = new Dictionary<string, int>();
-                        tagCounts[ci] = tm;
-                        int genCnt = 0;
-                        double scoreSum = 0;
-                        foreach (var id in ids)
-                        {
-                            var gt = studentGeneralTags[id];
-                            if (gt.Count > 0) genCnt++;
-                            foreach (var t in gt)
-                            {
-                                if (!tm.ContainsKey(t)) tm[t] = 0;
-                                tm[t]++;
-                            }
-                            scoreSum += idMap[id].Score;
-                        }
-                        cost += Math.Pow(genCnt - avgGenRemPerClass, 2) * 12000;
-                        if (ids.Count > 0)
-                        {
-                            cost += Math.Pow((scoreSum / ids.Count) - globalAvgScore, 2) * 50;
-                        }
+                        prevMat[ci, stdPrevIdx[sid]]++;
+                        int[] tArr = stdTagIdxs[sid];
+                        if (tArr.Length > 0) genRemArr[ci]++;
+                        for (int k = 0; k < tArr.Length; k++) tagMat[ci, tArr[k]]++;
+                        scoreSumArr[ci] += idMap[sid].Score;
                     }
-                    foreach (var tag in balancedTags)
-                    {
-                        double meanT = (double)globalTagTotals[tag] / K;
-                        for (int ci = 0; ci < K; ci++)
-                        {
-                            int cnt = tagCounts[ci].ContainsKey(tag) ? tagCounts[ci][tag] : 0;
-                            cost += Math.Pow(cnt - meanT, 2) * 20000;
-                        }
-                    }
-                    return cost;
+                }
+
+                double[] prevMeans = new double[P];
+                int[] prevFloors = new int[P];
+                int[] prevCeils = new int[P];
+                for (int pi = 0; pi < P; pi++)
+                {
+                    int totP = globalPrevTotals[allPrevClassKeys[pi]];
+                    prevMeans[pi] = (double)totP / K;
+                    prevFloors[pi] = totP / K;
+                    prevCeils[pi] = (totP + K - 1) / K;
+                }
+                double[] tagMeans = new double[T];
+                for (int ti = 0; ti < T; ti++) tagMeans[ti] = (double)globalTagTotals[balancedTags[ti]] / K;
+
+                Func<int, int, double> prevTerm = (cnt, pi) =>
+                {
+                    double c = Math.Pow(cnt - prevMeans[pi], 2) * 18000;
+                    if (cnt > prevCeils[pi]) c += (cnt - prevCeils[pi]) * 30000;
+                    else if (cnt < prevFloors[pi]) c += (prevFloors[pi] - cnt) * 30000;
+                    return c;
                 };
 
                 Func<string, string, string, bool> canPlaceWithoutNewConflict = (stdId, targetClass, leavingId) =>
@@ -2532,64 +2659,174 @@ namespace SmartClassAssigner
                     return true;
                 };
 
-                double curTagCost = calcTagBalanceCost();
-                for (int pass = 0; pass < 80; pass++)
+                for (int pass = 0; pass < 150; pass++)
                 {
-                    string bestCA = null, bestCB = null, bestA = null, bestB = null;
-                    double bestNewCost = curTagCost - 1e-6;
+                    int bestCi = -1, bestCj = -1, bestIdxA = -1, bestIdxB = -1;
+                    double bestDelta = -1e-6;
 
                     for (int ci = 0; ci < K; ci++)
                     {
-                        string cA = newClasses[ci];
-                        var listA = assignment[cA];
-                        for (int idxA = 0; idxA < listA.Count; idxA++)
+                        var listA = assignment[newClasses[ci]];
+                        int lenA = listA.Count;
+                        if (lenA == 0) continue;
+
+                        for (int idxA = 0; idxA < lenA; idxA++)
                         {
                             string sidA = listA[idxA];
                             var stdA = idMap[sidA];
                             if (stdA.IsSpecial || allGroupIds.Contains(sidA)) continue;
-                            if (studentGeneralTags[sidA].Count == 0) continue;
 
-                            for (int cj = 0; cj < K; cj++)
+                            int pA = stdPrevIdx[sidA];
+                            int[] tA = stdTagIdxs[sidA];
+                            int hasGenA = tA.Length > 0 ? 1 : 0;
+
+                            for (int cj = ci + 1; cj < K; cj++)
                             {
-                                if (ci == cj) continue;
-                                string cB = newClasses[cj];
-                                var listB = assignment[cB];
+                                var listB = assignment[newClasses[cj]];
+                                int lenB = listB.Count;
+                                if (lenB == 0) continue;
 
-                                for (int idxB = 0; idxB < listB.Count; idxB++)
+                                for (int idxB = 0; idxB < lenB; idxB++)
                                 {
                                     string sidB = listB[idxB];
                                     var stdB = idMap[sidB];
                                     if (stdB.IsSpecial || allGroupIds.Contains(sidB)) continue;
                                     if (stdB.Gender != stdA.Gender) continue;
-                                    if (!canPlaceWithoutNewConflict(sidA, cB, sidB)) continue;
-                                    if (!canPlaceWithoutNewConflict(sidB, cA, sidA)) continue;
 
-                                    // 제자리 가상 교환 (컬렉션 길이 불변)
-                                    listA[idxA] = sidB;
-                                    listB[idxB] = sidA;
+                                    int pB = stdPrevIdx[sidB];
+                                    int[] tB = stdTagIdxs[sidB];
+                                    int hasGenB = tB.Length > 0 ? 1 : 0;
+                                    if (hasGenA == 0 && hasGenB == 0 && pA == pB) continue;
 
-                                    double candCost = calcTagBalanceCost();
+                                    if (!canPlaceWithoutNewConflict(sidA, newClasses[cj], sidB)) continue;
+                                    if (!canPlaceWithoutNewConflict(sidB, newClasses[ci], sidA)) continue;
 
-                                    // 복원
-                                    listA[idxA] = sidA;
-                                    listB[idxB] = sidB;
+                                    double delta = 0;
 
-                                    if (candCost < bestNewCost)
+                                    // 1) 이전반(원적반) 균형 델타
+                                    if (pA != pB)
                                     {
-                                        bestNewCost = candCost;
-                                        bestCA = cA; bestCB = cB; bestA = sidA; bestB = sidB;
+                                        delta += prevTerm(prevMat[ci, pA] - 1, pA) - prevTerm(prevMat[ci, pA], pA);
+                                        delta += prevTerm(prevMat[cj, pA] + 1, pA) - prevTerm(prevMat[cj, pA], pA);
+                                        delta += prevTerm(prevMat[ci, pB] + 1, pB) - prevTerm(prevMat[ci, pB], pB);
+                                        delta += prevTerm(prevMat[cj, pB] - 1, pB) - prevTerm(prevMat[cj, pB], pB);
+                                    }
+
+                                    // 2) 일반 비고 총 보유 인원 델타
+                                    if (hasGenA != hasGenB)
+                                    {
+                                        int diffG = hasGenB - hasGenA;
+                                        delta += (Math.Pow(genRemArr[ci] + diffG - avgGenRemPerClass, 2) - Math.Pow(genRemArr[ci] - avgGenRemPerClass, 2)) * 12000;
+                                        delta += (Math.Pow(genRemArr[cj] - diffG - avgGenRemPerClass, 2) - Math.Pow(genRemArr[cj] - avgGenRemPerClass, 2)) * 12000;
+                                    }
+
+                                    // 3) 세부 일반 비고 태그 델타 (symmetric diff)
+                                    for (int ka = 0; ka < tA.Length; ka++)
+                                    {
+                                        int ti = tA[ka];
+                                        bool inB = false;
+                                        for (int kb = 0; kb < tB.Length; kb++) if (tB[kb] == ti) { inB = true; break; }
+                                        if (!inB)
+                                        {
+                                            double m = tagMeans[ti];
+                                            delta += (Math.Pow(tagMat[ci, ti] - 1 - m, 2) - Math.Pow(tagMat[ci, ti] - m, 2)) * 20000;
+                                            delta += (Math.Pow(tagMat[cj, ti] + 1 - m, 2) - Math.Pow(tagMat[cj, ti] - m, 2)) * 20000;
+                                        }
+                                    }
+                                    for (int kb = 0; kb < tB.Length; kb++)
+                                    {
+                                        int ti = tB[kb];
+                                        bool inA = false;
+                                        for (int ka = 0; ka < tA.Length; ka++) if (tA[ka] == ti) { inA = true; break; }
+                                        if (!inA)
+                                        {
+                                            double m = tagMeans[ti];
+                                            delta += (Math.Pow(tagMat[ci, ti] + 1 - m, 2) - Math.Pow(tagMat[ci, ti] - m, 2)) * 20000;
+                                            delta += (Math.Pow(tagMat[cj, ti] - 1 - m, 2) - Math.Pow(tagMat[cj, ti] - m, 2)) * 20000;
+                                        }
+                                    }
+
+                                    // 4) 성적 평균 델타
+                                    double scDiff = stdB.Score - stdA.Score;
+                                    if (scDiff != 0)
+                                    {
+                                        double oldAvgA = scoreSumArr[ci] / lenA;
+                                        double newAvgA = (scoreSumArr[ci] + scDiff) / lenA;
+                                        double oldAvgB = scoreSumArr[cj] / lenB;
+                                        double newAvgB = (scoreSumArr[cj] - scDiff) / lenB;
+                                        delta += (Math.Pow(newAvgA - globalAvgScore, 2) - Math.Pow(oldAvgA - globalAvgScore, 2)) * 50;
+                                        delta += (Math.Pow(newAvgB - globalAvgScore, 2) - Math.Pow(oldAvgB - globalAvgScore, 2)) * 50;
+                                    }
+
+                                    if (delta < bestDelta)
+                                    {
+                                        bestDelta = delta;
+                                        bestCi = ci; bestCj = cj; bestIdxA = idxA; bestIdxB = idxB;
                                     }
                                 }
                             }
                         }
                     }
 
-                    if (bestA == null) break;
-                    assignment[bestCA].Remove(bestA);
-                    assignment[bestCB].Remove(bestB);
-                    assignment[bestCA].Add(bestB);
-                    assignment[bestCB].Add(bestA);
-                    curTagCost = bestNewCost;
+                    if (bestCi == -1) break;
+
+                    string winA = assignment[newClasses[bestCi]][bestIdxA];
+                    string winB = assignment[newClasses[bestCj]][bestIdxB];
+                    assignment[newClasses[bestCi]][bestIdxA] = winB;
+                    assignment[newClasses[bestCj]][bestIdxB] = winA;
+
+                    int wpA = stdPrevIdx[winA], wpB = stdPrevIdx[winB];
+                    if (wpA != wpB)
+                    {
+                        prevMat[bestCi, wpA]--; prevMat[bestCj, wpA]++;
+                        prevMat[bestCi, wpB]++; prevMat[bestCj, wpB]--;
+                    }
+                    int[] wtA = stdTagIdxs[winA], wtB = stdTagIdxs[winB];
+                    int wgA = wtA.Length > 0 ? 1 : 0, wgB = wtB.Length > 0 ? 1 : 0;
+                    if (wgA != wgB)
+                    {
+                        genRemArr[bestCi] += (wgB - wgA);
+                        genRemArr[bestCj] += (wgA - wgB);
+                    }
+                    for (int k = 0; k < wtA.Length; k++) { tagMat[bestCi, wtA[k]]--; tagMat[bestCj, wtA[k]]++; }
+                    for (int k = 0; k < wtB.Length; k++) { tagMat[bestCi, wtB[k]]++; tagMat[bestCj, wtB[k]]--; }
+                    double scDelta = idMap[winB].Score - idMap[winA].Score;
+                    scoreSumArr[bestCi] += scDelta;
+                    scoreSumArr[bestCj] -= scDelta;
+                }
+            }
+
+            // 2-끝. 누락/중복 학생 원천 차단 검증 가드
+            HashSet<string> finalSeenIds = new HashSet<string>();
+            foreach (var c in newClasses)
+            {
+                var cleaned = new List<string>();
+                foreach (var sid in assignment[c])
+                {
+                    if (idMap.ContainsKey(sid) && !finalSeenIds.Contains(sid))
+                    {
+                        finalSeenIds.Add(sid);
+                        cleaned.Add(sid);
+                    }
+                }
+                assignment[c] = cleaned;
+            }
+            foreach (var s in students)
+            {
+                if (!finalSeenIds.Contains(s.Id))
+                {
+                    string minCls = newClasses[0];
+                    int minCnt = assignment[minCls].Count;
+                    for (int ci = 1; ci < K; ci++)
+                    {
+                        if (assignment[newClasses[ci]].Count < minCnt)
+                        {
+                            minCnt = assignment[newClasses[ci]].Count;
+                            minCls = newClasses[ci];
+                        }
+                    }
+                    assignment[minCls].Add(s.Id);
+                    finalSeenIds.Add(s.Id);
                 }
             }
 
