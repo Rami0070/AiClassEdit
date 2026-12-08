@@ -2292,13 +2292,17 @@
             }
 
             const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_]/g, '');
-            const findIdx = (headers, syns) => {
+            const findIdx = (headers, syns, excludeTokens = []) => {
+              const allowed = (h) => {
+                const nh = norm(h);
+                return !excludeTokens.some(ex => nh.includes(norm(ex)));
+              };
               for (const syn of syns) {
-                const idx = headers.findIndex(h => norm(h) === norm(syn));
+                const idx = headers.findIndex(h => allowed(h) && norm(h) === norm(syn));
                 if (idx !== -1) return idx;
               }
               for (const syn of syns) {
-                const idx = headers.findIndex(h => norm(h).includes(norm(syn)));
+                const idx = headers.findIndex(h => allowed(h) && norm(h).includes(norm(syn)));
                 if (idx !== -1) return idx;
               }
               return -1;
@@ -2338,9 +2342,9 @@
 
               const headers = (jsonRows[headerRowIdx] || []).map(h => String(h || '').trim());
 
-              const pIdx = findIdx(headers, ['반', '기존반', '현재반', '학급', '소속반']);
-              const nIdx = findIdx(headers, ['번호', '학번', '출석번호']);
-              const nameIdx = findIdx(headers, ['이름', '성명', '학생명']);
+              const pIdx = findIdx(headers, ['반', '이전반', '기존반', '현재반', '학급', '소속반', '원적반', '반(이전반)'], ['진급', '새반', '배정']);
+              const nIdx = findIdx(headers, ['번호', '이전반번호', '번호(이전반번호)', '기존번호', '학번', '출석번호'], ['새번호', '진급']);
+              const nameIdx = findIdx(headers, ['이름', '성명', '학생명', '학생이름']);
               const gIdx = findIdx(headers, ['성별', '성', '남녀']);
               const korIdx = findIdx(headers, ['국어']);
               const mathIdx = findIdx(headers, ['수학']);
@@ -2358,7 +2362,8 @@
                 if (!row || !Array.isArray(row) || row.length === 0) continue;
 
                 const name = String(row[nameIdx] || '').trim();
-                if (!name) continue;
+                const nameClean = name.replace(/\s+/g, '');
+                if (!name || nameClean === '이름' || nameClean === '성명' || nameClean === '학생명' || nameClean === '학생이름') continue;
 
                 let prevClass = pIdx !== -1 ? String(row[pIdx] || '').trim() : '';
                 if (!prevClass) prevClass = sheetName;
