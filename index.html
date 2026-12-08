@@ -400,16 +400,9 @@
       '다문화': { badgeBg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300', cellBg: 'bg-amber-50/70', hexBg: 'FEF08A', hexText: '854D0E' },
       '학습부진': { badgeBg: 'bg-orange-100', text: 'text-orange-800', border: 'border-orange-300', cellBg: 'bg-orange-50/70', hexBg: 'FED7AA', hexText: '9A3412' },
       '운동부': { badgeBg: 'bg-emerald-100', text: 'text-emerald-800', border: 'border-emerald-300', cellBg: 'bg-emerald-50/70', hexBg: 'BBF7D0', hexText: '166534' },
-      '분리요청': { badgeBg: 'bg-purple-100', text: 'text-purple-800', border: 'border-purple-300', cellBg: 'bg-purple-50/70', hexBg: 'E9D5FF', hexText: '6B21A8' }
+      '분리요청': { badgeBg: 'bg-purple-100', text: 'text-purple-800', border: 'border-purple-300', cellBg: 'bg-purple-50/70', hexBg: 'E9D5FF', hexText: '6B21A8' },
+      '기타': { badgeBg: 'bg-indigo-100', text: 'text-indigo-800', border: 'border-indigo-300', cellBg: 'bg-indigo-50/70', hexBg: 'E0E7FF', hexText: '3730A3' }
     };
-
-    const DYNAMIC_PALETTES = [
-      { badgeBg: 'bg-teal-100', text: 'text-teal-800', border: 'border-teal-300', cellBg: 'bg-teal-50/60', hexBg: 'CCFBF1', hexText: '115E59' },
-      { badgeBg: 'bg-indigo-100', text: 'text-indigo-800', border: 'border-indigo-300', cellBg: 'bg-indigo-50/60', hexBg: 'E0E7FF', hexText: '3730A3' },
-      { badgeBg: 'bg-pink-100', text: 'text-pink-800', border: 'border-pink-300', cellBg: 'bg-pink-50/60', hexBg: 'FCE7F3', hexText: '9D174D' },
-      { badgeBg: 'bg-cyan-100', text: 'text-cyan-800', border: 'border-cyan-300', cellBg: 'bg-cyan-50/60', hexBg: 'CFFAFE', hexText: '155E75' },
-      { badgeBg: 'bg-lime-100', text: 'text-lime-800', border: 'border-lime-300', cellBg: 'bg-lime-50/60', hexBg: 'ECFCCB', hexText: '3F6212' }
-    ];
 
     function getTagStyle(tag) {
       const clean = String(tag || '').replace(/[\s\(\)\[\]\{\}:]/g, '');
@@ -421,12 +414,7 @@
       if (clean.includes('운동부')) return TAG_COLOR_PALETTE['운동부'];
       if (clean.includes('분리')) return TAG_COLOR_PALETTE['분리요청'];
 
-      let hash = 0;
-      for (let i = 0; i < tag.length; i++) {
-        hash = (hash << 5) - hash + tag.charCodeAt(i);
-        hash |= 0;
-      }
-      return DYNAMIC_PALETTES[Math.abs(hash) % DYNAMIC_PALETTES.length];
+      return TAG_COLOR_PALETTE['기타'];
     }
 
     function getRemarksCellBg(tags) {
@@ -438,8 +426,9 @@
         if (isTwinRemark(t) || isSameClassRemark(t)) return 'bg-teal-50/70';
         if (t.includes('다문화')) return 'bg-amber-50/70';
         if (t.includes('학습부진')) return 'bg-orange-50/70';
+        if (t.includes('운동부')) return 'bg-emerald-50/70';
       }
-      return getTagStyle(tags[0]).cellBg;
+      return TAG_COLOR_PALETTE['기타'].cellBg;
     }
 
     // 엑셀 내보내기용 색상 탐색
@@ -455,10 +444,8 @@
       if (str.includes('학습부진')) return { bgRgb: 'FED7AA', textRgb: '9A3412' }; // 주황 (Orange)
       if (str.includes('운동부')) return { bgRgb: 'BBF7D0', textRgb: '166534' };   // 초록 (Emerald/Green)
       if (str.includes('분리')) return { bgRgb: 'E9D5FF', textRgb: '6B21A8' };     // 보라 (Purple/Violet)
-      if (str.includes('영재') || str.includes('우수')) return { bgRgb: 'E0E7FF', textRgb: '3730A3' }; // 인디고
-      if (str.includes('건강') || str.includes('보건') || str.includes('질환')) return { bgRgb: 'FCE7F3', textRgb: '9D174D' }; // 핑크
 
-      return { bgRgb: 'CCFBF1', textRgb: '115E59' }; // 청록/민트
+      return { bgRgb: 'E0E7FF', textRgb: '3730A3' }; // 그 외 모든 기타 특이사항: 남보라 (단일 색상)
     }
 
     // 워크시트에 셀 배경색 및 서식 입히기 함수
@@ -2990,6 +2977,9 @@
                     </span>
                     <span className="px-3 py-1 rounded-xl bg-purple-100 text-purple-800 border border-purple-300 font-bold">
                       ● 분리요청 (보라 셀 배경 & 다른 반 배정)
+                    </span>
+                    <span className="px-3 py-1 rounded-xl bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold">
+                      ● 기타 특이사항 (남보라 셀 배경)
                     </span>
                   </div>
                 </div>

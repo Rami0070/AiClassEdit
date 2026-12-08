@@ -36,8 +36,8 @@ REMARK_COLORS = {
     '학습부진': {'bg': '#FED7AA', 'fg': '#9A3412', 'rgb': 'FED7AA'},
     '분리요청': {'bg': '#E9D5FF', 'fg': '#6B21A8', 'rgb': 'E9D5FF'},
     '운동부':   {'bg': '#BBF7D0', 'fg': '#166534', 'rgb': 'BBF7D0'},
-    '영재':     {'bg': '#E0E7FF', 'fg': '#3730A3', 'rgb': 'E0E7FF'},
-    '보건':     {'bg': '#FCE7F3', 'fg': '#9D174D', 'rgb': 'FCE7F3'},
+    '쌍생아':   {'bg': '#CCFBF1', 'fg': '#115E59', 'rgb': 'CCFBF1'},
+    '기타':     {'bg': '#E0E7FF', 'fg': '#3730A3', 'rgb': 'E0E7FF'},
 }
 
 SPECIAL_KEYWORDS = (
@@ -55,12 +55,24 @@ def is_special_student(remark_text):
 def get_remark_style(remark_text):
     if not remark_text:
         return None
-    if is_special_student(remark_text):
+    text = str(remark_text).strip()
+    if not text or text in ('-', '없음', '해당없음'):
+        return None
+    if '생활지도' in text:
+        return REMARK_COLORS['생활지도']
+    if is_special_student(text):
         return REMARK_COLORS['특수']
-    for kw, style in REMARK_COLORS.items():
-        if kw in remark_text:
-            return style
-    return {'bg': '#CCFBF1', 'fg': '#115E59', 'rgb': 'CCFBF1'}
+    if is_twin_remark(text) or is_same_class_remark(text):
+        return REMARK_COLORS['쌍생아']
+    if '다문화' in text:
+        return REMARK_COLORS['다문화']
+    if '학습부진' in text:
+        return REMARK_COLORS['학습부진']
+    if '분리' in text:
+        return REMARK_COLORS['분리요청']
+    if '운동부' in text:
+        return REMARK_COLORS['운동부']
+    return REMARK_COLORS['기타']
 
 # -------------------------------------------------------------
 # 2. 한국어 이름 파싱 (성씨와 이름 분리)

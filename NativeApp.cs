@@ -1582,7 +1582,8 @@ namespace SmartClassAssigner
             // 6: 학습부진 주황 (#FED7AA)
             // 7: 분리요청 보라 (#E9D5FF)
             // 8: 운동부 초록 (#BBF7D0)
-            // 9: 쌍생아 청록 (#CCFBF1)
+            // 9: 쌍생아·같은반 청록 (#CCFBF1)
+            // 10: 기타 특이사항 남보라 (#E0E7FF)
             return
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
                 "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n" +
@@ -1591,7 +1592,7 @@ namespace SmartClassAssigner
                 "    <font><name val=\"Pretendard\"/><sz val=\"10\"/><b/></font>\n" +
                 "    <font><name val=\"Pretendard\"/><sz val=\"10\"/><b/><color rgb=\"FF9F1239\"/></font>\n" +
                 "  </fonts>\n" +
-                "  <fills count=\"10\">\n" +
+                "  <fills count=\"11\">\n" +
                 "    <fill><patternFill patternType=\"none\"/></fill>\n" +
                 "    <fill><patternFill patternType=\"gray125\"/></fill>\n" +
                 "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE2E8F0\"/></patternFill></fill>\n" +
@@ -1602,6 +1603,7 @@ namespace SmartClassAssigner
                 "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE9D5FF\"/></patternFill></fill>\n" +
                 "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFBBF7D0\"/></patternFill></fill>\n" +
                 "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFCCFBF1\"/></patternFill></fill>\n" +
+                "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE0E7FF\"/></patternFill></fill>\n" +
                 "  </fills>\n" +
                 "  <borders count=\"2\">\n" +
                 "    <border><left/><right/><top/><bottom/></border>\n" +
@@ -1612,7 +1614,7 @@ namespace SmartClassAssigner
                 "      <bottom style=\"thin\"><color rgb=\"FFCBD5E1\"/></bottom>\n" +
                 "    </border>\n" +
                 "  </borders>\n" +
-                "  <cellXfs count=\"10\">\n" +
+                "  <cellXfs count=\"11\">\n" +
                 "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>\n" +
                 "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
                 "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
@@ -1623,8 +1625,26 @@ namespace SmartClassAssigner
                 "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"7\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
                 "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"8\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
                 "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"9\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
+                "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"10\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
                 "  </cellXfs>\n" +
                 "</styleSheet>";
+        }
+
+        /// <summary>
+        /// 비고란 내용에 따른 엑셀 스타일 ID 반환 (사전 정의 항목 외 기타 특이사항도 단일 색상 배정).
+        /// </summary>
+        public static int ResolveRemarkStyleId(string remarks)
+        {
+            string rem = (remarks ?? "").Trim();
+            if (string.IsNullOrEmpty(rem) || rem == "-" || rem == "없음" || rem == "해당없음") return 2;
+            if (rem.Contains("생활지도")) return 3;
+            if (NameParser.IsSpecialStudent(rem)) return 4;
+            if (rem.Contains("다문화")) return 5;
+            if (rem.Contains("학습부진")) return 6;
+            if (rem.Contains("분리")) return 7;
+            if (rem.Contains("운동부")) return 8;
+            if (NameParser.IsTwinRemark(rem) || NameParser.IsSameClassRemark(rem)) return 9;
+            return 10;
         }
 
         private static string GenerateWorksheetXml(List<StudentRecord> students, bool isTemplate)
@@ -1687,16 +1707,7 @@ namespace SmartClassAssigner
                     double math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? Math.Round(s.Score * 0.48, 1) : 88);
                     double total = s.Score > 0 ? s.Score : (kor + math);
                     int rank = s.Rank > 0 ? s.Rank : (rowIdx - 1);
-
-                    int remarkStyle = 2;
-                    string rem = s.Remarks ?? "";
-                    if (rem.Contains("생활지도")) remarkStyle = 3;
-                    else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
-                    else if (rem.Contains("다문화")) remarkStyle = 5;
-                    else if (rem.Contains("학습부진")) remarkStyle = 6;
-                    else if (rem.Contains("분리")) remarkStyle = 7;
-                    else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (NameParser.IsTwinRemark(rem) || NameParser.IsSameClassRemark(rem)) remarkStyle = 9;
+                    int remarkStyle = ResolveRemarkStyleId(s.Remarks);
 
                     // 번호, 이름, 성별
                     sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"2\"><is><t>{1}</t></is></c>\n", rowIdx, EscapeXml(s.PrevNumber ?? ""));
@@ -1731,15 +1742,7 @@ namespace SmartClassAssigner
                         s.Remarks ?? ""
                     };
 
-                    int remarkStyle = 2;
-                    string rem = s.Remarks ?? "";
-                    if (rem.Contains("생활지도")) remarkStyle = 3;
-                    else if (NameParser.IsSpecialStudent(rem)) remarkStyle = 4;
-                    else if (rem.Contains("다문화")) remarkStyle = 5;
-                    else if (rem.Contains("학습부진")) remarkStyle = 6;
-                    else if (rem.Contains("분리")) remarkStyle = 7;
-                    else if (rem.Contains("운동부")) remarkStyle = 8;
-                    else if (NameParser.IsTwinRemark(rem) || NameParser.IsSameClassRemark(rem)) remarkStyle = 9;
+                    int remarkStyle = ResolveRemarkStyleId(s.Remarks);
 
                     for (int c = 0; c < vals.Length; c++)
                     {
@@ -4109,12 +4112,13 @@ namespace SmartClassAssigner
                 { "학습부진 (주황)", "#FED7AA", "#9A3412", "#FDBA74" },
                 { "분리요청 (보라)", "#E9D5FF", "#6B21A8", "#D8B4FE" },
                 { "운동부 (초록)", "#BBF7D0", "#166534", "#86EFAC" },
-                { "쌍생아 (청록)", "#CCFBF1", "#0F766E", "#99F6E4" }
+                { "쌍생아 (청록)", "#CCFBF1", "#0F766E", "#99F6E4" },
+                { "기타 (남보라)", "#E0E7FF", "#3730A3", "#A5B4FC" }
             };
 
             for (int i = 0; i < tagPills.GetLength(0); i++)
             {
-                Panel pill = new Panel { Size = new Size(142, 26), Margin = new Padding(0, 0, 6, 0) };
+                Panel pill = new Panel { Size = new Size(124, 26), Margin = new Padding(0, 0, 5, 0) };
                 Color pbg = ColorTranslator.FromHtml(tagPills[i, 1]);
                 Color pfg = ColorTranslator.FromHtml(tagPills[i, 2]);
                 Color pbd = ColorTranslator.FromHtml(tagPills[i, 3]);
@@ -4424,6 +4428,7 @@ namespace SmartClassAssigner
                             else if (tag.Contains("분리")) { pillBg = Color.FromArgb(233, 213, 255); pillFg = Color.FromArgb(107, 33, 168); pillBorder = Color.FromArgb(216, 180, 254); }
                             else if (tag.Contains("운동부")) { pillBg = Color.FromArgb(187, 247, 208); pillFg = Color.FromArgb(22, 101, 52); pillBorder = Color.FromArgb(134, 239, 172); }
                             else if (NameParser.IsTwinRemark(tag) || NameParser.IsSameClassRemark(tag)) { pillBg = Color.FromArgb(204, 251, 241); pillFg = Color.FromArgb(15, 118, 110); pillBorder = Color.FromArgb(153, 246, 228); }
+                            else if (tag != "-" && tag != "없음" && tag != "해당없음") { pillBg = Color.FromArgb(224, 231, 255); pillFg = Color.FromArgb(55, 48, 163); pillBorder = Color.FromArgb(165, 180, 252); }
 
                             using (Font bf = AppFont.Get(11f, FontStyle.Bold))
                             {
