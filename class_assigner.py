@@ -363,7 +363,7 @@ class SimpleExcel:
             header_fill = PatternFill(start_color='E2E8F0', end_color='E2E8F0', fill_type='solid')
             header_font = Font(name='Pretendard', size=10, bold=True, color='1E293B')
 
-            headers = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'] if is_template else ['반(이전반)', '번호(이전반 번호)', '이름', '성별', '국어', '수학', '합계', '석차', '진급반', '비고']
+            headers = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'] if is_template else ['진급반', '번호(진급반)', '이름', '성별', '석차', '이전반', '번호(이전반)', '비고']
 
             for sheet_name, records in sheets_records.items():
                 ws = wb.create_sheet(title=sheet_name)
@@ -375,8 +375,8 @@ class SimpleExcel:
                     cell.alignment = Alignment(horizontal='center', vertical='center')
                     cell.border = thin_border
 
-                # 데이터 작성
-                max_row = max(25, len(records) + 1)
+                # 데이터 작성 (표준 양식은 30인까지 수식/빈 행 구성)
+                max_row = max(31, len(records) + 1)
                 for row_idx, r in enumerate(records, 2):
                     if is_template:
                         kor = r.get('kor', 90)
@@ -392,22 +392,14 @@ class SimpleExcel:
                             r.get('remarks', '')
                         ]
                     else:
-                        kor = r.get('kor', 0)
-                        math = r.get('math', 0)
-                        total = r.get('score', kor + math if (kor or math) else 0)
-                        if total and not kor and not math:
-                            kor = int(total * 0.52)
-                            math = int(total - kor)
                         row_data = [
-                            r.get('prevClass', ''),
-                            r.get('prevNumber', ''),
+                            r.get('assignedClass', ''),
+                            r.get('assignedNumber', ''),
                             r.get('name', ''),
                             r.get('gender', ''),
-                            kor if kor else '',
-                            math if math else '',
-                            total if total else '',
                             r.get('rank', ''),
-                            r.get('assignedClass', ''),
+                            r.get('prevClass', ''),
+                            r.get('prevNumber', ''),
                             r.get('remarks', '')
                         ]
                     remark_text = str(r.get('remarks', ''))
@@ -445,10 +437,36 @@ class SimpleExcel:
                             align = 'center' if col_idx != len(empty_row_data) else 'left'
                             cell.alignment = Alignment(horizontal=align, vertical='center')
 
+                # 결과 표 하단: 남자 수, 여자 수, 학급 총 인원 수 요약 표시
+                if not is_template and records:
+                    data_end_row = len(records) + 1
+                    sum_start = data_end_row + 2
+                    summary_rows = [
+                        ('남자 수', f'=COUNTIF(D2:D{data_end_row},"남")'),
+                        ('여자 수', f'=COUNTIF(D2:D{data_end_row},"여")'),
+                        ('학급 총 인원 수', f'=COUNTA(C2:C{data_end_row})'),
+                    ]
+                    for s_offset, (label, formula) in enumerate(summary_rows):
+                        r_num = sum_start + s_offset
+                        c1 = ws.cell(row=r_num, column=1, value=label)
+                        c1.fill = header_fill
+                        c1.font = header_font
+                        c1.alignment = Alignment(horizontal='center', vertical='center')
+                        c1.border = thin_border
+                        c2 = ws.cell(row=r_num, column=2, value=formula)
+                        c2.font = Font(name='Pretendard', size=10, bold=True)
+                        c2.alignment = Alignment(horizontal='center', vertical='center')
+                        c2.border = thin_border
+
                 # 열 너비 자동 조정
                 for col in ws.columns:
                     col_letter = get_column_letter(col[0].column)
-                    ws.column_dimensions[col_letter].width = 14 if col_letter != 'J' else 30
+                    if col_letter == 'A' and not is_template:
+                        ws.column_dimensions[col_letter].width = 16
+                    elif col_letter == 'H':
+                        ws.column_dimensions[col_letter].width = 32
+                    else:
+                        ws.column_dimensions[col_letter].width = 14
 
             wb.save(file_path)
             return True
@@ -458,7 +476,7 @@ class SimpleExcel:
             import csv
             with open(csv_path, 'w', encoding='utf-8-sig', newline='') as f:
                 writer = csv.writer(f)
-                headers = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'] if is_template else ['반(이전반)', '번호(이전반 번호)', '이름', '성별', '국어', '수학', '합계', '석차', '진급반', '비고']
+                headers = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'] if is_template else ['진급반', '번호(진급반)', '이름', '성별', '석차', '이전반', '번호(이전반)', '비고']
                 writer.writerow(headers)
                 for sheet_name, records in sheets_records.items():
                     for r in records:
@@ -474,24 +492,23 @@ class SimpleExcel:
                                 r.get('remarks', '')
                             ])
                         else:
-                            kor = r.get('kor', 0)
-                            math = r.get('math', 0)
-                            total = r.get('score', kor + math if (kor or math) else 0)
-                            if total and not kor and not math:
-                                kor = int(total * 0.52)
-                                math = int(total - kor)
                             writer.writerow([
-                                r.get('prevClass', ''),
-                                r.get('prevNumber', ''),
+                                r.get('assignedClass', ''),
+                                r.get('assignedNumber', ''),
                                 r.get('name', ''),
                                 r.get('gender', ''),
-                                kor if kor else '',
-                                math if math else '',
-                                total if total else '',
                                 r.get('rank', ''),
-                                r.get('assignedClass', ''),
+                                r.get('prevClass', ''),
+                                r.get('prevNumber', ''),
                                 r.get('remarks', '')
                             ])
+                    if not is_template and records:
+                        male_cnt = sum(1 for r in records if r.get('gender') != '여')
+                        female_cnt = sum(1 for r in records if r.get('gender') == '여')
+                        writer.writerow([])
+                        writer.writerow(['남자 수', male_cnt])
+                        writer.writerow(['여자 수', female_cnt])
+                        writer.writerow(['학급 총 인원 수', len(records)])
             return True
 
 # -------------------------------------------------------------
@@ -1403,15 +1420,15 @@ class SmartClassApp(tk.Tk):
                         col_map[c_str] = idx
                     if c_clean in ('반', '학급', '기존반', '현재반', '이전반', '소속반', '반(이전반)') and '반' not in col_map:
                         col_map['반'] = idx
-                    elif c_clean in ('번호', '순번', '학번', '번호(이전반번호)') and '번호' not in col_map:
+                    elif c_clean in ('번호', '순번', '학번', '번호(이전반)', '번호(이전반번호)') and '번호' not in col_map:
                         col_map['번호'] = idx
                     elif c_clean in ('이름', '성명', '학생명', '학생이름') and '이름' not in col_map:
                         col_map['이름'] = idx
                 for idx, col in enumerate(header):
                     c_str = str(col).strip()
-                    if '반' in c_str and '진급' not in c_str and '반' not in col_map:
+                    if '반' in c_str and '진급' not in c_str and '번호' not in c_str and '반' not in col_map:
                         col_map['반'] = idx
-                    if '번호' in c_str and '새번호' not in c_str and '번호' not in col_map:
+                    if '번호' in c_str and '새번호' not in c_str and '진급' not in c_str and '번호' not in col_map:
                         col_map['번호'] = idx
 
                 for row in rows[header_idx + 1:]:

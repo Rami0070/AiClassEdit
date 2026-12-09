@@ -657,7 +657,7 @@ namespace SmartClassAssigner
             {
                 string h = kv.Value.Replace(" ", "").Replace("-", "").Replace("_", "");
                 if ((h == "반" || h == "학급" || h == "기존반" || h == "현재반" || h == "이전반" || h == "소속반" || h == "반(이전반)") && colClass == -1) colClass = kv.Key;
-                else if ((h == "번호" || h == "순번" || h == "번" || h == "학번" || h == "번호(이전반번호)") && colNum == -1) colNum = kv.Key;
+                else if ((h == "번호" || h == "순번" || h == "번" || h == "학번" || h == "번호(이전반)" || h == "번호(이전반번호)") && colNum == -1) colNum = kv.Key;
                 else if ((h == "이름" || h == "성명" || h == "학생명" || h == "학생이름") && colName == -1) colName = kv.Key;
                 else if ((h == "성별" || h == "성" || h == "남녀") && colGender == -1) colGender = kv.Key;
                 else if (h == "국어" && colKor == -1) colKor = kv.Key;
@@ -670,8 +670,8 @@ namespace SmartClassAssigner
             foreach (var kv in colHeaders)
             {
                 string h = kv.Value.Replace(" ", "").Replace("-", "").Replace("_", "");
-                if ((h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반") || h.Contains("소속반") || (h.EndsWith("반") && !h.Contains("진급") && !h.Contains("배정") && !h.Contains("일반"))) && colClass == -1) colClass = kv.Key;
-                else if ((h.Contains("번호") || h.Contains("순번") || h.Contains("학번")) && !h.Contains("새번호") && !h.Contains("진급번호") && colNum == -1) colNum = kv.Key;
+                if ((h.Contains("원적") || h.Contains("기존반") || h.Contains("현재반") || h.Contains("이전반") || h.Contains("소속반") || (h.EndsWith("반") && !h.Contains("진급") && !h.Contains("배정") && !h.Contains("일반"))) && !h.Contains("번호") && colClass == -1) colClass = kv.Key;
+                else if ((h.Contains("번호") || h.Contains("순번") || h.Contains("학번")) && !h.Contains("새번호") && !h.Contains("진급") && colNum == -1) colNum = kv.Key;
                 else if ((h.Contains("이름") || h.Contains("성명") || h.Contains("학생명")) && colName == -1) colName = kv.Key;
                 else if ((h.Contains("성별") || h.Contains("남녀")) && colGender == -1) colGender = kv.Key;
                 else if (h.Contains("국어") && colKor == -1) colKor = kv.Key;
@@ -1666,17 +1666,15 @@ namespace SmartClassAssigner
             }
             else
             {
-                // [ 반(이전반)/번호(이전반 번호)/이름/성별/국어/수학/합계/석차/진급반/비고 ]
-                sb.Append("    <col min=\"1\" max=\"1\" width=\"13\" customWidth=\"1\"/>\n"); // 반(이전반)
-                sb.Append("    <col min=\"2\" max=\"2\" width=\"18\" customWidth=\"1\"/>\n"); // 번호(이전반 번호)
+                // [ 진급반 / 번호(진급반) / 이름 / 성별 / 석차 / 이전반 / 번호(이전반) / 비고 ]
+                sb.Append("    <col min=\"1\" max=\"1\" width=\"16\" customWidth=\"1\"/>\n"); // 진급반 (하단 요약 라벨 겸용)
+                sb.Append("    <col min=\"2\" max=\"2\" width=\"14\" customWidth=\"1\"/>\n"); // 번호(진급반)
                 sb.Append("    <col min=\"3\" max=\"3\" width=\"13\" customWidth=\"1\"/>\n"); // 이름
                 sb.Append("    <col min=\"4\" max=\"4\" width=\"9\" customWidth=\"1\"/>\n");  // 성별
-                sb.Append("    <col min=\"5\" max=\"5\" width=\"11\" customWidth=\"1\"/>\n"); // 국어
-                sb.Append("    <col min=\"6\" max=\"6\" width=\"11\" customWidth=\"1\"/>\n"); // 수학
-                sb.Append("    <col min=\"7\" max=\"7\" width=\"11\" customWidth=\"1\"/>\n"); // 합계
-                sb.Append("    <col min=\"8\" max=\"8\" width=\"9\" customWidth=\"1\"/>\n");  // 석차
-                sb.Append("    <col min=\"9\" max=\"9\" width=\"13\" customWidth=\"1\"/>\n"); // 진급반
-                sb.Append("    <col min=\"10\" max=\"10\" width=\"32\" customWidth=\"1\"/>\n"); // 비고
+                sb.Append("    <col min=\"5\" max=\"5\" width=\"9\" customWidth=\"1\"/>\n");  // 석차
+                sb.Append("    <col min=\"6\" max=\"6\" width=\"12\" customWidth=\"1\"/>\n"); // 이전반
+                sb.Append("    <col min=\"7\" max=\"7\" width=\"14\" customWidth=\"1\"/>\n"); // 번호(이전반)
+                sb.Append("    <col min=\"8\" max=\"8\" width=\"34\" customWidth=\"1\"/>\n"); // 비고
             }
             sb.Append("  </cols>\n");
             sb.Append("  <sheetData>\n");
@@ -1684,7 +1682,7 @@ namespace SmartClassAssigner
             // 헤더 행 (s="1")
             string[] headers = isTemplate
                 ? new string[] { "번호", "이름", "성별", "국어", "수학", "합계", "석차", "비고" }
-                : new string[] { "반(이전반)", "번호(이전반 번호)", "이름", "성별", "국어", "수학", "합계", "석차", "진급반", "비고" };
+                : new string[] { "진급반", "번호(진급반)", "이름", "성별", "석차", "이전반", "번호(이전반)", "비고" };
 
             sb.Append("    <row r=\"1\">\n");
             for (int i = 0; i < headers.Length; i++)
@@ -1694,8 +1692,8 @@ namespace SmartClassAssigner
             }
             sb.Append("    </row>\n");
 
-            // 데이터 행
-            int maxRow = Math.Max(25, students.Count + 1);
+            // 데이터 행 (표준 양식은 30인까지 수식/빈 행 구성)
+            int maxRow = Math.Max(31, students.Count + 1);
             int rowIdx = 2;
             foreach (var s in students)
             {
@@ -1725,20 +1723,15 @@ namespace SmartClassAssigner
                 }
                 else
                 {
-                    double kor = s.KoreanScore > 0 ? s.KoreanScore : (s.Score > 0 ? Math.Round(s.Score * 0.52, 1) : 0);
-                    double math = s.MathScore > 0 ? s.MathScore : (s.Score > 0 ? Math.Round(s.Score - kor, 1) : 0);
-                    double total = s.Score > 0 ? s.Score : (kor + math);
                     string[] vals = new string[]
                     {
-                        s.PrevClass ?? "",
-                        s.PrevNumber ?? "",
+                        s.AssignedClass ?? "",
+                        s.AssignedNumber > 0 ? s.AssignedNumber.ToString() : "",
                         s.Name ?? "",
                         s.Gender ?? "",
-                        (kor > 0 || s.KoreanScore > 0) ? kor.ToString("0.##", CultureInfo.InvariantCulture) : (total > 0 ? kor.ToString("0.##", CultureInfo.InvariantCulture) : ""),
-                        (math > 0 || s.MathScore > 0) ? math.ToString("0.##", CultureInfo.InvariantCulture) : (total > 0 ? math.ToString("0.##", CultureInfo.InvariantCulture) : ""),
-                        total > 0 ? total.ToString("0.##", CultureInfo.InvariantCulture) : "",
                         s.Rank > 0 ? s.Rank.ToString() : "",
-                        s.AssignedClass ?? "",
+                        s.PrevClass ?? "",
+                        s.PrevNumber ?? "",
                         s.Remarks ?? ""
                     };
 
@@ -1756,7 +1749,7 @@ namespace SmartClassAssigner
                 rowIdx++;
             }
 
-            // 템플릿인 경우 사용자가 바로 입력할 수 있도록 합계/석차 자동 수식이 들어간 빈 행들을 미리 배치
+            // 템플릿인 경우 사용자가 바로 입력할 수 있도록 합계/석차 자동 수식이 들어간 빈 행들을 30인까지 미리 배치
             if (isTemplate && rowIdx <= maxRow)
             {
                 for (int er = rowIdx; er <= maxRow; er++)
@@ -1770,6 +1763,39 @@ namespace SmartClassAssigner
                     sb.AppendFormat("      <c r=\"F{0}\" s=\"2\"><f>IF(OR(D{0}&lt;&gt;&quot;&quot;,E{0}&lt;&gt;&quot;&quot;),D{0}+E{0},&quot;&quot;)</f></c>\n", er);
                     sb.AppendFormat("      <c r=\"G{0}\" s=\"2\"><f>IF(ISNUMBER(F{0}),RANK(F{0},$F$2:$F${1}),&quot;&quot;)</f></c>\n", er, maxRow);
                     sb.AppendFormat("      <c r=\"H{0}\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>\n", er);
+                    sb.Append("    </row>\n");
+                }
+            }
+
+            // 결과 표 하단: 남자 수, 여자 수, 학급 총 인원 수 요약 표시
+            if (!isTemplate)
+            {
+                int dataEndRow = rowIdx - 1;
+                int maleCnt = 0;
+                int femaleCnt = 0;
+                foreach (var st in students)
+                {
+                    if (st.Gender == "여") femaleCnt++;
+                    else maleCnt++;
+                }
+                int totalCnt = students.Count;
+
+                int sumStart = dataEndRow + 2; // 빈 행 1줄 후 표시
+                if (dataEndRow >= 2)
+                {
+                    sb.AppendFormat("    <row r=\"{0}\">\n", sumStart);
+                    sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"1\"><is><t>남자 수</t></is></c>\n", sumStart);
+                    sb.AppendFormat("      <c r=\"B{0}\" s=\"2\"><f>COUNTIF(D2:D{1},&quot;남&quot;)</f><v>{2}</v></c>\n", sumStart, dataEndRow, maleCnt);
+                    sb.Append("    </row>\n");
+
+                    sb.AppendFormat("    <row r=\"{0}\">\n", sumStart + 1);
+                    sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"1\"><is><t>여자 수</t></is></c>\n", sumStart + 1);
+                    sb.AppendFormat("      <c r=\"B{0}\" s=\"2\"><f>COUNTIF(D2:D{1},&quot;여&quot;)</f><v>{2}</v></c>\n", sumStart + 1, dataEndRow, femaleCnt);
+                    sb.Append("    </row>\n");
+
+                    sb.AppendFormat("    <row r=\"{0}\">\n", sumStart + 2);
+                    sb.AppendFormat("      <c r=\"A{0}\" t=\"inlineStr\" s=\"1\"><is><t>학급 총 인원 수</t></is></c>\n", sumStart + 2);
+                    sb.AppendFormat("      <c r=\"B{0}\" s=\"2\"><f>COUNTA(C2:C{1})</f><v>{2}</v></c>\n", sumStart + 2, dataEndRow, totalCnt);
                     sb.Append("    </row>\n");
                 }
             }

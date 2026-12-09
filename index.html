@@ -204,7 +204,7 @@
     const { useState, useEffect, useMemo, useRef } = React;
 
     const UPLOAD_STANDARD_HEADERS = ['번호', '이름', '성별', '국어', '수학', '합계', '석차', '비고'];
-    const RESULT_STANDARD_HEADERS = ['반(이전반)', '번호(이전반 번호)', '이름', '성별', '국어', '수학', '합계', '석차', '진급반', '번호', '비고'];
+    const RESULT_STANDARD_HEADERS = ['진급반', '번호(진급반)', '이름', '성별', '석차', '이전반', '번호(이전반)', '비고'];
 
     const COMPOUND_SURNAMES = ['남궁', '제갈', '황보', '독고', '사공', '선우', '서문', '동방', '망절', '무본'];
 
@@ -449,11 +449,12 @@
     }
 
     // 워크시트에 셀 배경색 및 서식 입히기 함수
-    function applyExcelStylesToWorksheet(worksheet, headerRowIdx = 0) {
+    function applyExcelStylesToWorksheet(worksheet, headerRowIdx = 0, dataEndRowIdx = null) {
       const xlsxLib = window.XLSXStyle || window.XLSX;
       if (!worksheet || !worksheet['!ref']) return;
 
       const range = xlsxLib.utils.decode_range(worksheet['!ref']);
+      const maxStudentRowIdx = (dataEndRowIdx !== null && dataEndRowIdx !== undefined) ? dataEndRowIdx : range.e.r;
 
       // 1. 헤더 행 분석: 비고 컬럼, 진급반 컬럼, 새번호 컬럼 등 동적 탐색
       let remarksColIdx = -1;
@@ -474,7 +475,7 @@
         if (val === '진급반') {
           targetClassColIdx = C;
         }
-        if ((val === '번호' || val.includes('새번호')) && C > 2) {
+        if (val === '번호(진급반)' || val.includes('새번호') || (val === '번호' && C > 2)) {
           newNumberColIdx = C;
         }
         if (val.includes('실제 학생 수') || val.includes('통계') || val.includes('가중 학생 수')) {
@@ -492,12 +493,13 @@
           else cols.push({ wch: 14 });
         } else {
           if (C === remarksColIdx) cols.push({ wch: 36 });
+          else if (headerName === '진급반') cols.push({ wch: 16 });
+          else if (headerName.includes('번호(진급반)')) cols.push({ wch: 14 });
           else if (headerName === '이름') cols.push({ wch: 14 });
-          else if (headerName.includes('이전반 번호')) cols.push({ wch: 15 });
+          else if (headerName.includes('번호(이전반)') || headerName.includes('이전반 번호')) cols.push({ wch: 15 });
           else if (headerName.includes('이전반')) cols.push({ wch: 12 });
-          else if (headerName === '진급반') cols.push({ wch: 12 });
           else if (headerName === '번호') cols.push({ wch: 9 });
-          else if (headerName === '성별' || headerName === '반') cols.push({ wch: 9 });
+          else if (headerName === '성별' || headerName === '반' || headerName === '석차') cols.push({ wch: 9 });
           else cols.push({ wch: 11 });
         }
       }
@@ -581,6 +583,26 @@
               };
             } 
             // 학생 명단 시트일 때
+            else if (R > maxStudentRowIdx) {
+              // 하단 요약 행 (남자 수, 여자 수, 학급 총 인원 수, 비고 항목 집계)
+              const isLabelCol = (C === 0);
+              const valStr = String(cell.v || '');
+              const isSectionTitle = valStr.startsWith('--');
+              cell.s = {
+                fill: (isLabelCol && !isSectionTitle) ? { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } } : undefined,
+                font: {
+                  name: '맑은 고딕',
+                  sz: 10,
+                  bold: isLabelCol || C === 1 || isSectionTitle,
+                  color: { rgb: isSectionTitle ? '475569' : '1E293B' }
+                },
+                alignment: {
+                  vertical: 'center',
+                  horizontal: isSectionTitle ? 'left' : 'center'
+                },
+                border: isSectionTitle ? undefined : thinBorder
+              };
+            }
             else {
               const isCenter = (C !== remarksColIdx);
               let cellStyle = {
@@ -1995,7 +2017,8 @@
 
       const buildFormulaSheet = (rows) => {
         const totals = rows.map(r => r.kor + r.math);
-        const maxRow = rows.length + 1;
+        const maxStudents = Math.max(30, rows.length);
+        const maxRow = maxStudents + 1; // 헤더 1행 + 학생 30행 = 31행
         const aoa = [UPLOAD_STANDARD_HEADERS];
         rows.forEach((item, idx) => {
           const excelRow = idx + 2;
@@ -2012,8 +2035,21 @@
             item.remarks
           ]);
         });
+        for (let num = rows.length + 1; num <= maxStudents; num++) {
+          const excelRow = num + 1;
+          aoa.push([
+            num,
+            '',
+            '',
+            '',
+            '',
+            { t: 'n', f: `IF(OR(D${excelRow}<>"",E${excelRow}<>""),D${excelRow}+E${excelRow},"")` },
+            { t: 'n', f: `IF(ISNUMBER(F${excelRow}),RANK(F${excelRow},$F$2:$F$${maxRow}),"")` },
+            ''
+          ]);
+        }
         const ws = xlsxLib.utils.aoa_to_sheet(aoa);
-        applyExcelStylesToWorksheet(ws, 0);
+        applyExcelStylesToWorksheet(ws, 0, maxRow - 1);
         return ws;
       };
 
@@ -2111,27 +2147,37 @@
       // 1. 전체 통합 시트
       const allRows = [RESULT_STANDARD_HEADERS];
       const classes = Object.values(result.classes);
+      let allMale = 0;
+      let allFemale = 0;
+      let allTotal = 0;
 
       for (const cls of classes) {
         const sorted = [...cls.students].sort((a, b) => (a.assignedNumber || 0) - (b.assignedNumber || 0));
         for (const s of sorted) {
+          if (s.gender === '여') allFemale++; else allMale++;
+          allTotal++;
           allRows.push([
-            s.prevClass,
-            s.prevNumber,
-            s.name,
-            s.gender,
-            s.koreanScore || '',
-            s.mathScore || '',
-            s.totalScore || '',
-            s.rank || '',
             cls.className,
             s.assignedNumber,
+            s.name,
+            s.gender,
+            s.rank || '',
+            s.prevClass,
+            s.prevNumber,
             s.rawRemarks
           ]);
         }
       }
+      const allDataEndRowIdx = allRows.length - 1;
+      if (allTotal > 0) {
+        const excelEnd = allRows.length;
+        allRows.push([]);
+        allRows.push(['남자 수', { t: 'n', f: `COUNTIF(D2:D${excelEnd},"남")`, v: allMale }]);
+        allRows.push(['여자 수', { t: 'n', f: `COUNTIF(D2:D${excelEnd},"여")`, v: allFemale }]);
+        allRows.push(['학급 총 인원 수', { t: 'n', f: `COUNTA(C2:C${excelEnd})`, v: allTotal }]);
+      }
       const wsAll = xlsxLib.utils.aoa_to_sheet(allRows);
-      applyExcelStylesToWorksheet(wsAll, 0);
+      applyExcelStylesToWorksheet(wsAll, 0, allDataEndRowIdx);
       xlsxLib.utils.book_append_sheet(wb, wsAll, '전체배정결과');
 
       // 2. 반별 분리 시트
@@ -2144,21 +2190,27 @@
         ];
 
         const sorted = [...cls.students].sort((a, b) => (a.assignedNumber || 0) - (b.assignedNumber || 0));
+        const excelStart = classRows.length + 1;
         sorted.forEach(s => {
           classRows.push([
-            s.prevClass,
-            s.prevNumber,
-            s.name,
-            s.gender,
-            s.koreanScore || '',
-            s.mathScore || '',
-            s.totalScore || '',
-            s.rank || '',
             cls.className,
             s.assignedNumber,
+            s.name,
+            s.gender,
+            s.rank || '',
+            s.prevClass,
+            s.prevNumber,
             s.rawRemarks
           ]);
         });
+        const classDataEndRowIdx = classRows.length - 1;
+        if (sorted.length > 0) {
+          const excelEnd = classRows.length;
+          classRows.push([]);
+          classRows.push(['남자 수', { t: 'n', f: `COUNTIF(D${excelStart}:D${excelEnd},"남")`, v: cls.maleCount }]);
+          classRows.push(['여자 수', { t: 'n', f: `COUNTIF(D${excelStart}:D${excelEnd},"여")`, v: cls.femaleCount }]);
+          classRows.push(['학급 총 인원 수', { t: 'n', f: `COUNTA(C${excelStart}:C${excelEnd})`, v: cls.totalStudents }]);
+        }
 
         classRows.push([]);
         classRows.push(['-- 비고 항목 집계 --']);
@@ -2167,7 +2219,7 @@
         }
 
         const wsClass = xlsxLib.utils.aoa_to_sheet(classRows);
-        applyExcelStylesToWorksheet(wsClass, 3);
+        applyExcelStylesToWorksheet(wsClass, 3, classDataEndRowIdx);
         const safeSheetName = cls.className.replace(/[:\\/?*\[\]]/g, '_').substring(0, 30);
         xlsxLib.utils.book_append_sheet(wb, wsClass, safeSheetName);
       }
@@ -2329,8 +2381,8 @@
 
               const headers = (jsonRows[headerRowIdx] || []).map(h => String(h || '').trim());
 
-              const pIdx = findIdx(headers, ['반', '이전반', '기존반', '현재반', '학급', '소속반', '원적반', '반(이전반)'], ['진급', '새반', '배정']);
-              const nIdx = findIdx(headers, ['번호', '이전반번호', '번호(이전반번호)', '기존번호', '학번', '출석번호'], ['새번호', '진급']);
+              const pIdx = findIdx(headers, ['이전반', '반', '기존반', '현재반', '학급', '소속반', '원적반', '반(이전반)'], ['진급', '새반', '배정', '번호']);
+              const nIdx = findIdx(headers, ['번호(이전반)', '이전반번호', '번호(이전반번호)', '번호', '기존번호', '학번', '출석번호'], ['새번호', '진급']);
               const nameIdx = findIdx(headers, ['이름', '성명', '학생명', '학생이름']);
               const gIdx = findIdx(headers, ['성별', '성', '남녀']);
               const korIdx = findIdx(headers, ['국어']);
